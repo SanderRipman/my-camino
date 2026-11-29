@@ -43,12 +43,12 @@ function addTaskBridge(id){
   body.appendChild(box);
 }
 
-function decisionTaskOpen(p){return currentTasks().some(t=>t.participant_id===p?.id&&['OPEN','IN_PROGRESS','WAITING'].includes(t.status)&&DECISION_TASKS.has(String(t.workflow_key||'')))}
+function decisionTaskOpen(p){return currentTasks().some(t=>t.participant_id===p?.id&&t.assignee_user_id===session?.user?.id&&['OPEN','IN_PROGRESS','WAITING'].includes(t.status)&&DECISION_TASKS.has(String(t.workflow_key||'')))}
 function participantActions(p){
   if(!p)return[];const stage=String(p.stage||'').toUpperCase(),viaStaff=role('via_owner')||role('clinical_professional'),out=[];
   if(stage==='INTEREST'&&(role('program_lead')||viaStaff))out.push({key:'interest_referral',label:'Interesse / første avklaring',hint:'Avklar riktig neste steg i samme sak.'});
   if(['INTEREST','VIA','READY_FOR_GO','NEW_VIA'].includes(stage)&&(own(p)||viaStaff))out.push({key:'via_roadmap',label:stage==='NEW_VIA'?'Nytt VÍA-veikart':'VÍA-veikart',hint:'Retning, ressurser og det som må være på plass.'});
-  if(viaStaff&&decisionTaskOpen(p))out.push({key:'individual_go_no_go',label:'Individuell GO / NO-GO',hint:'Formell beslutningsgate når avklaringen er klar.'});
+  if(viaStaff&&decisionTaskOpen(p))out.push({href:'./#tasks',label:'Åpne tildelt VÍA-vurdering',hint:'Les innsendt veikart i den tildelte oppgaven før separat formell GO/NO-GO.'});
   if(['GO','GO_WITH_CONDITIONS'].includes(stage)&&(own(p)||viaStaff))out.push({key:'participant_agreement',label:'Avtale og beredskap',hint:'Kontaktvalg og praktiske rammer før samlet Pilot-GO.'});
   if(stage==='SER'&&role('ser_lead'))out.push({key:'ser_daily',label:'Daglig SER-operativlogg',hint:'Teamets operative normaldagslogg; deltakerens Innsjekk er separat.'});
   if(stage==='VIDA'&&(own(p)||role('vida_owner')))out.push({key:'vida_plan',label:'Levende VIDA-plan',hint:'Neste konkrete handling og 72t/14/30/90 i samme plan.'});
@@ -60,7 +60,7 @@ function renderParticipantBridge(){
   if(!isStaff())return;
   let p=null;try{p=isStaff()?participantById(selectedParticipantId):ownParticipant()}catch{}if(!p)return;
   const host=document.querySelector('#participantDetail');if(!host)return;const actions=participantActions(p);if(!actions.length)return;
-  const box=document.createElement('section');box.dataset.participantFormBridge='1';box.className='panel-card';box.innerHTML=`<div class="card-head"><div><p class="eyebrow">Arbeidsflyt</p><h3>Skjema og neste handling</h3></div></div><p class="privacy-note">Åpne skjema herfra eller fra en oppgave. Da følger deltakerkonteksten med, og etter fullføring går du tilbake til riktig arbeidssteg.</p><div class="form-actions">${actions.map(a=>`<a class="ghost" href="${returnFormHref(a.key,p,null)}" title="${esc(a.hint)}">${esc(a.label)}</a>`).join('')}</div>`;host.appendChild(box);
+  const box=document.createElement('section');box.dataset.participantFormBridge='1';box.className='panel-card';box.innerHTML=`<div class="card-head"><div><p class="eyebrow">Arbeidsflyt</p><h3>Skjema og neste handling</h3></div></div><p class="privacy-note">Åpne skjema herfra eller fra en oppgave. Da følger deltakerkonteksten med, og etter fullføring går du tilbake til riktig arbeidssteg.</p><div class="form-actions">${actions.map(a=>`<a class="ghost" href="${a.href||returnFormHref(a.key,p,null)}" title="${esc(a.hint)}">${esc(a.label)}</a>`).join('')}</div>`;host.appendChild(box);
 }
 function polishFormLibrary(){
   // Participant library is an optional resource, not a duplicate staff workflow.

@@ -1,0 +1,24 @@
+name: UAT 5L clinical GO worklist and form preflight
+on:
+  pull_request:
+    paths:
+      - 'portal/app-ops.js'
+      - 'portal/app-form-workflow-bridge.js'
+      - 'portal/form-runner-task-fastpath.js'
+      - 'portal/uat5l-decision-workflow-smoke.mjs'
+      - '.github/workflows/uat5l-clinical-go-flow.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scoped-decision-ux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check portal/app-ops.js && node --check portal/app-form-workflow-bridge.js && node --check portal/form-runner-task-fastpath.js
+      - run: node portal/uat5l-decision-workflow-smoke.mjs
+      - run: node portal/form-runner-stability-smoke.mjs
+      - run: node portal/role-form-readonly-uat5e-smoke.mjs
