@@ -124,6 +124,7 @@ let locale = 'nb';
 let example = 'via-open';
 let activeView;
 let returnTo;
+let returnFrom;
 let simulatedVerification = false;
 
 const t = key => copy[locale][key] ?? '';
@@ -202,8 +203,8 @@ function render(focusHeading = false) {
   const requested = location.hash.slice(1);
   const route = journeyRoute(model, requested);
   if (route.view === 'security' && activeView !== 'security') {
-    returnTo = activeView && model?.availableViews.includes(activeView) ? activeView : 'help';
-    if (example === 'aal1' && ['overview', 'tasks'].includes(returnTo)) returnTo = 'roadmap';
+    returnFrom = activeView && model?.availableViews.includes(activeView) ? activeView : 'help';
+    returnTo = example === 'aal1' && ['overview', 'tasks'].includes(returnFrom) ? 'roadmap' : returnFrom;
   }
   activeView = route.view;
   document.documentElement.lang = locale;
@@ -231,8 +232,9 @@ function render(focusHeading = false) {
     main.innerHTML = heading(t('help')) + `<section class="card"><p>${t('helpText')}</p>
       ${['sos', 'privacy', 'account', 'security'].map(view => link(view)).join('')}</section>`;
   } else {
-    const section = route.view === 'security' && model.availableViews.includes(returnTo) ? returnTo : route.section;
-    const back = section && section !== route.view ? link(section, `${t('back')} ${t(section)}`, 'back') : '';
+    const section = route.view === 'security' && model.availableViews.includes(returnFrom) ? returnFrom : route.section;
+    const hasReturn = route.view === 'security' && model.assurance === 'aal2' && model.availableViews.includes(returnTo);
+    const back = !hasReturn && section !== route.view ? link(section, `${t('back')} ${t(section)}`, 'back') : '';
     const body = route.view === 'security' ? securityCard(model) :
       `<section class="card"><p>${t(detail[route.view])}</p>${route.view === 'account' ? link('security') : ''}</section>`;
     main.innerHTML = back + heading(t(route.view)) + body;
@@ -257,6 +259,7 @@ scenario.addEventListener('change', event => {
   simulatedVerification = false;
   activeView = undefined;
   returnTo = undefined;
+  returnFrom = undefined;
   history.replaceState(null, '', '#overview');
   render(true);
 });
