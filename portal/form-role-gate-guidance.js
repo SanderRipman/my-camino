@@ -14,7 +14,7 @@ function apply(){
   const roles=roleCodes();
   if(self||!roles.length)return;
   const p=document.querySelector('#blockedText');
-  if(/Authenticator|tofaktor|AAL2/i.test(p?.textContent||''))return;
+  if(/Authenticator|tofaktor|AAL2|Dette steget krever ekstra sikkerhetsbekreftelse/i.test(p?.textContent||''))return;
   const onlyAdmin=roles.every(r=>['system_admin','project_owner'].includes(r));
   const groupDecision=requestedKey==='pilot_go';
   const h=blocked.querySelector('h2');
