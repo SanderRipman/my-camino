@@ -30,17 +30,49 @@ function installAuthFeedback(){
   new MutationObserver(classify).observe(msg,{childList:true,characterData:true,subtree:true});classify();
 }
 
+let recoveryDialogInstance=null;
 function ensureRecoveryDialog(){
-  if(document.querySelector('#passwordRecoveryDialog'))return document.querySelector('#passwordRecoveryDialog');
+  // Keep the same handler/lock if a portal render detaches the dialog.
+  if(recoveryDialogInstance){if(!recoveryDialogInstance.isConnected)document.body.appendChild(recoveryDialogInstance);return recoveryDialogInstance}
+  const existing=document.querySelector('#passwordRecoveryDialog');if(existing)return existing;
   const dialog=document.createElement('dialog');dialog.id='passwordRecoveryDialog';dialog.className='task-dialog recovery-dialog';
-  dialog.innerHTML=`<div class="dialog-shell"><div class="dialog-head"><div><p class="eyebrow">Kontogjenoppretting</p><h2>Velg nytt passord</h2><p>Bruk minst 12 tegn. Begge feltene må være like.</p></div></div><form id="passwordRecoveryForm"><label><span>Nytt passord</span><input id="recoveryPassword" type="password" minlength="12" autocomplete="new-password" required></label><label><span>Gjenta nytt passord</span><input id="recoveryPassword2" type="password" minlength="12" autocomplete="new-password" required></label><div class="dialog-actions"><button class="primary" type="submit">Lagre nytt passord</button></div><p id="passwordRecoveryMessage" class="message" aria-live="polite"></p></form></div>`;
-  document.body.appendChild(dialog);
-  dialog.querySelector('#passwordRecoveryForm').addEventListener('submit',async e=>{
-    e.preventDefault();const a=dialog.querySelector('#recoveryPassword').value,b=dialog.querySelector('#recoveryPassword2').value,m=dialog.querySelector('#passwordRecoveryMessage');
-    if(a!==b){m.textContent='Passordene er ikke like.';return}if(a.length<12){m.textContent='Bruk minst 12 tegn.';return}
-    m.textContent='Lagrer…';const {error}=await client.auth.updateUser({password:a});
-    if(error){m.textContent='Passordet kunne ikke endres. Be om en ny lenke og prøv igjen.';return}
-    m.textContent='Passordet er endret. Du kan fortsette til portalen.';setTimeout(()=>{dialog.close();location.replace('/portal/')},900);
+  dialog.innerHTML=`<div class="dialog-shell"><div class="dialog-head"><div><p class="eyebrow">Kontogjenoppretting</p><h2>Velg nytt passord</h2><p>Bruk minst 12 tegn. Begge feltene må være like.</p></div></div><form id="passwordRecoveryForm"><label><span>Nytt passord</span><input id="recoveryPassword" type="password" minlength="12" autocomplete="new-password" required></label><label><span>Gjenta nytt passord</span><input id="recoveryPassword2" type="password" minlength="12" autocomplete="new-password" required></label><div class="dialog-actions"><button class="primary" type="submit">Lagre nytt passord</button><button id="recoveryContinue" class="primary" type="button" hidden>Fortsett til portalen</button></div><p id="passwordRecoveryMessage" class="message" aria-live="polite"></p></form></div>`;
+  document.body.appendChild(dialog);recoveryDialogInstance=dialog;
+  const form=dialog.querySelector('#passwordRecoveryForm'),first=dialog.querySelector('#recoveryPassword'),second=dialog.querySelector('#recoveryPassword2'),submit=dialog.querySelector('button[type="submit"]'),next=dialog.querySelector('#recoveryContinue'),message=dialog.querySelector('#passwordRecoveryMessage');
+  const unknown='Vi fikk ikke bekreftet om passordet ble oppdatert. Prøv å logge inn med det nye passordet i et separat privat vindu. Hvis det ikke fungerer, be om en ny lenke.';
+  let state='idle',timer=null;
+  function feedback(value,text){
+    state=value;dialog.dataset.recoveryState=value;message.textContent=text;
+    const locked=value!=='idle';submit.disabled=locked;first.disabled=locked;second.disabled=locked;
+    form.setAttribute('aria-busy',String(value==='pending'));next.hidden=value!=='success';
+  }
+  feedback('idle','');
+  // Auth callbacks stay synchronous: no nested Auth calls or event-driven success.
+  client.auth.onAuthStateChange(event=>{if(event==='SIGNED_OUT'&&state==='pending'){clearTimeout(timer);feedback('unknown',unknown)}});
+  dialog.addEventListener('cancel',event=>{if(state==='pending'||state==='unknown')event.preventDefault()});
+  dialog.addEventListener('close',()=>{if(state==='pending'){clearTimeout(timer);feedback('unknown',unknown)}});
+  next.addEventListener('click',()=>{if(state!=='success'||!dialog.isConnected)return;state='closed';next.disabled=true;dialog.close();location.replace('/portal/')});
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();if(state!=='idle')return;
+    const password=first.value;
+    if(password!==second.value){message.textContent='Passordene er ikke like.';return}
+    if(password.length<12){message.textContent='Bruk minst 12 tegn.';return}
+    feedback('pending','Lagrer…');
+    // A timeout is not a cancellation: keep the attempt locked and ignore late results.
+    timer=setTimeout(()=>{if(state==='pending')feedback('unknown',unknown)},20000);
+    try{
+      const request=client.auth.updateUser({password});first.value='';second.value='';
+      const result=await request;
+      if(state!=='pending')return;
+      if(!dialog.isConnected){feedback('unknown',unknown);return}
+      const error=result?.error;
+      const apiRejection=error&&['AuthApiError','AuthWeakPasswordError'].includes(error.name)&&[400,422].includes(error.status);
+      if(apiRejection&&error.code==='weak_password'){feedback('idle','Passordet oppfyller ikke sikkerhetskravene. Velg et annet passord.');return}
+      if(apiRejection&&error.code==='same_password'){feedback('idle','Velg et passord som er forskjellig fra det du bruker nå.');return}
+      if(error===null&&typeof result?.data?.user?.id==='string'&&result.data.user.id){feedback('success','Passordet er endret.');return}
+      feedback('unknown',unknown);
+    }catch{if(state==='pending')feedback('unknown',unknown)}
+    finally{clearTimeout(timer);first.value='';second.value=''}
   });
   return dialog;
 }
@@ -61,7 +93,11 @@ function installRecoveryControls(){
     // Enumeration-safe wording: same message regardless of whether the address exists.
     setAuthMessage('Hvis e-postadressen er registrert, får du en lenke for å velge nytt passord.','success');
   });
-  client.auth.onAuthStateChange((event)=>{if(event==='PASSWORD_RECOVERY'){const d=ensureRecoveryDialog();if(!d.open)d.showModal()}});
+  client.auth.onAuthStateChange((event)=>{if(event==='PASSWORD_RECOVERY'){
+    // Recovery owns its explicit portal return; discard only stale task navigation intent.
+    try{sessionStorage.removeItem('aidme:return-intent:v1')}catch{}
+    const d=ensureRecoveryDialog();if(!d.open)d.showModal()
+  }});
 }
 
 function ensureSevenDayOption(){
