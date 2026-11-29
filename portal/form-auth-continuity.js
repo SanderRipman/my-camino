@@ -23,10 +23,13 @@ async function verifySessionStillPresent(){
 }
 function polishSecurityChoice(){
   const blocked=document.querySelector('#blocked'),text=document.querySelector('#blockedText'),link=blocked?.querySelector('a.primary');if(!blocked||!text||blocked.classList.contains('hidden'))return;
-  if(/Authenticator|tofaktor|AAL2/i.test(text.textContent||'')){
-    const message='Dette steget krever ekstra sikkerhetsbekreftelse. Gå til Sikkerhet og bruk metoden som er tilgjengelig for kontoen din.';
-    if(text.textContent!==message)text.textContent=message;
-  }
+  // Only a real MFA/AAL2 failure should route users to Security. Access
+  // denied by a role, a revoked grant or an unavailable context must preserve
+  // its accurate reason and return link instead of becoming an MFA detour.
+  const mfaMissing=/Authenticator|tofaktor|AAL2|Dette steget krever ekstra sikkerhetsbekreftelse/i.test(text.textContent||'');
+  if(!mfaMissing)return;
+  const message='Dette steget krever ekstra sikkerhetsbekreftelse. Gå til Sikkerhet og bruk metoden som er tilgjengelig for kontoen din.';
+  if(text.textContent!==message)text.textContent=message;
   if(link){
     if(link.getAttribute('href')!=='./#security')link.setAttribute('href','./#security');
     if(link.textContent!=='Velg sikker bekreftelse')link.textContent='Velg sikker bekreftelse';
