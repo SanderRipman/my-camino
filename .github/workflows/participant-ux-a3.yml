@@ -1,0 +1,24 @@
+name: Participant UX A3
+
+on:
+  pull_request:
+    branches: [demo-uat]
+    paths:
+      - 'portal/participant-ux-a3/**'
+      - '.github/workflows/participant-ux-a3.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  presentation-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check prototype module
+        run: node --check portal/participant-ux-a3/prototype.mjs
+      - name: Test participant presentation contract
+        run: node --test portal/participant-ux-a3/journey.test.mjs
