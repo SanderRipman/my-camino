@@ -21,7 +21,7 @@ async function card({assignee=null,stage='VIA',role='clinical_professional'}={})
    maybeSingle:async()=>({data:{id:MINA,stage}})
   })
  };
- const document={querySelector:s=>s==='.participant-card.active'?cardEl:s==='#participantDetail'?detail:null,createElement:()=>({querySelector:()=>null})};
+ const document={querySelector:s=>s==='.participant-card.active'?cardEl:s==='#participantDetail'?detail:null,createElement:()=>({style:{},querySelector:()=>null})};
  const context=vm.createContext({document,opsClient:client,opsBusy:false,lastEnhancedParticipant:null,
     pilotParticipants:[],tasks:assignee?[{participant_id:MINA,assignee_user_id:assignee,status:'OPEN',workflow_key:'via_go_review'}]:[],Date,setTimeout:()=>{}});
  const start=ops.indexOf('async function enhanceParticipantDetail(){'),end=ops.indexOf('\nsetTimeout(installOpsUi,50);',start);
