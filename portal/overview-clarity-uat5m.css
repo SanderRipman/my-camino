@@ -1,0 +1,52 @@
+
+/* UAT 5M – overview clarity only. No global layout redesign. */
+#view-overview .compact-process{container-type:inline-size;min-width:0}
+#view-overview article.compact-process>h3{white-space:normal!important;max-width:100%;overflow-wrap:normal;line-height:1.15!important}
+#view-overview .pulse-row[data-pulse-participant-link="1"]{
+  display:grid;grid-template-columns:10px minmax(0,1fr) auto;
+  grid-template-areas:"status-dot person status" ". cue cue";
+  column-gap:10px;row-gap:6px;align-items:start;min-width:0
+}
+#view-overview .pulse-row[data-pulse-participant-link="1"]>.status-dot{grid-area:status-dot}
+#view-overview .pulse-row[data-pulse-participant-link="1"]>div{grid-area:person;min-width:0}
+#view-overview .pulse-row[data-pulse-participant-link="1"]>small{grid-area:status;white-space:nowrap}
+#view-overview .pulse-row[data-pulse-participant-link="1"]>.pulse-open-cue{grid-area:cue;justify-self:start;margin-left:0}
+#view-overview .aidme-via-owner-contact{
+  display:block;font-size:12px;line-height:1.4;color:#42615e;
+  overflow-wrap:anywhere;margin-top:5px;font-weight:600
+}
+#participantDetail #workflowGateCard .aidme-via-owner-contact{
+  font-size:13px;margin:7px 0 0;color:#42615e
+}
+@container (max-width:570px){
+  #view-overview #journeyMini,
+  #view-overview #journeyMini.aidme-process-accordion{
+    display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;
+    gap:9px!important;overflow:visible!important;width:100%!important
+  }
+  #view-overview #journeyMini .process-step,
+  #view-overview #journeyMini.aidme-process-accordion .process-step{
+    display:grid!important;grid-template-columns:minmax(0,1fr) auto!important;
+    grid-template-rows:auto!important;align-items:center!important;
+    width:100%!important;min-width:0!important;max-width:100%!important;
+    min-height:54px!important;padding:10px 9px!important;gap:6px!important;
+    text-align:left!important;white-space:normal!important;overflow:hidden!important
+  }
+  #view-overview #journeyMini .process-step>b,
+  #view-overview #journeyMini .process-step>strong,
+  #view-overview #journeyMini .process-step>span:not(.phase-count){
+    grid-column:1!important;grid-row:1!important;min-width:0!important;
+    font-size:clamp(15px,3.5vw,19px)!important;white-space:normal!important;
+    line-height:1.15!important;overflow:visible!important
+  }
+  #view-overview #journeyMini .process-step .phase-count{
+    grid-column:2!important;grid-row:1!important;justify-self:end!important;
+    align-self:center!important;min-width:24px!important;margin:0!important
+  }
+  #view-overview #journeyMini .process-step small,
+  #view-overview #journeyMini .process-step .aidme-phase-subtitle{display:none!important}
+}
+@media(max-width:480px){
+  #view-overview article.compact-process>h3{font-size:clamp(20px,5.25vw,25px)!important}
+  #view-overview .panel-card:has(#groupPulse){padding:17px!important}
+}

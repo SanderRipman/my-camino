@@ -1,0 +1,24 @@
+name: UAT 5M overview clarity and scoped owner
+on:
+  pull_request:
+    paths:
+      - 'portal/overview-clarity-uat5m.css'
+      - 'portal/app-overview-clarity-uat5m.js'
+      - 'portal/overview-clarity-uat5m-smoke.mjs'
+      - 'portal/index.html'
+      - '.github/workflows/uat5m-overview-clarity.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scoped-responsive-ux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check portal/app-overview-clarity-uat5m.js
+      - run: node portal/overview-clarity-uat5m-smoke.mjs
+      - run: node portal/form-runner-stability-smoke.mjs
+      - run: node portal/role-form-readonly-uat5e-smoke.mjs
