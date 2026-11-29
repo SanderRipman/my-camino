@@ -14,15 +14,33 @@ function apply(){
   const roles=roleCodes();
   if(self||!roles.length)return;
   const p=document.querySelector('#blockedText');
-  if(/Authenticator|tofaktor|AAL2/i.test(p?.textContent||''))return;
+  if(/Authenticator|tofaktor|AAL2|Dette steget krever ekstra sikkerhetsbekreftelse/i.test(p?.textContent||''))return;
   const onlyAdmin=roles.every(r=>['system_admin','project_owner'].includes(r));
-  const h=blocked.querySelector('h2'),heading='Riktig rolle må overta dette beslutningspunktet';
-  const explanation=onlyAdmin
-    ?'Du er innlogget som systemadministrator/prosjekteier, men det gir ikke automatisk VÍA-faglig handlingsrett. Systemadministrator skal ikke være en skjult superrolle. Bruk en eksplisitt Programleder-, VÍA-ansvarlig- eller relevant fagrolle med riktig scope for individuell VÍA-vurdering.'
-    :'Denne handlingen krever en eksplisitt rolle og riktig deltaker-/pilotscope. Portalen åpner ikke et annet skjema som reserve.';
+  const groupDecision=requestedKey==='pilot_go';
+  const h=blocked.querySelector('h2');
+  const heading=groupDecision?'Felles-GO krever riktig beslutningsansvarlig':'Riktig rolle må overta dette beslutningspunktet';
+  const explanation=groupDecision
+    ?'Felles-GO er en samlet beslutning om trygg gjennomføring. Denne rollen eller gruppetildelingen gir ikke adgang til å registrere beslutningen. Riktig autorisert ansvarlig må overta. Ingen opplysninger er endret.'
+    :onlyAdmin
+    ?'Du er innlogget som systemadministrator/prosjekteier, men det gir ikke automatisk VÍA-faglig handlingsrett. Be riktig VÍA-/fagansvarlig med avklart mandat overta vurderingen.'
+    :'Denne handlingen krever en tildelt arbeidsrolle og riktig deltaker- eller gruppetilgang. Riktig ansvarlig må overta. Ingen opplysninger er endret.';
   if(h&&h.textContent!==heading)h.textContent=heading;
   if(p&&p.textContent!==explanation)p.textContent=explanation;
-  let note=blocked.querySelector('[data-via-ser-gate-note]');if(!note){note=document.createElement('div');note.dataset.viaSerGateNote='1';note.className='preview-strip';note.innerHTML='<strong>VÍA → SER er en kontrollert kjede.</strong><br>VÍA-veikart → individuell GO/NO-GO → deltakeravtale og navngitt VIDA-eier → samlet Pilot-GO → siste SER-kontroll. Et vanlig VÍA-skjema skal derfor ikke alene ha en knapp som «flytter til SER».';blocked.appendChild(note)}
+  // A denied form is not an MFA failure: return to the originating task if
+  // present, otherwise the portal. Never silently substitute another form.
+  const back=blocked.querySelector('a.primary');
+  if(back){
+    const href=typeof requestedContextReturnHref==='function'?requestedContextReturnHref(q):'./';
+    const label=q.get('returnTask')?'Tilbake til oppgaven':'Tilbake til portalen';
+    if(back.getAttribute('href')!==href)back.setAttribute('href',href);
+    if(back.textContent!==label)back.textContent=label;
+  }
+  let note=blocked.querySelector('[data-via-ser-gate-note]');
+  const noteText=groupDecision
+    ?'<strong>VÍA → SER – riktig rekkefølge.</strong><br>VÍA-veikart → individuell GO/NO-GO → deltakeravtale og navngitt VIDA-eier → Felles-GO → siste SER-kontroll. Felles-GO er ikke en avstemning blant deltakere.'
+    :'<strong>VÍA → SER – kontrollert overgang.</strong><br>VÍA-veikart → individuell GO/NO-GO → deltakeravtale og navngitt VIDA-eier → Felles-GO → siste SER-kontroll.';
+  if(!note){note=document.createElement('div');note.dataset.viaSerGateNote='1';note.className='preview-strip';blocked.appendChild(note)}
+  if(note.innerHTML!==noteText)note.innerHTML=noteText;
 }
 const observer=new MutationObserver(apply);observer.observe(document.body,{subtree:true,attributes:true,attributeFilter:['class'],childList:true});
 setTimeout(apply,120);setTimeout(apply,400);

@@ -92,7 +92,7 @@ ok(!/client\.from|functions\.invoke|service_role/i.test(formBridge),'Workflow br
 ok(formFeedback.includes('via_roadmap')&&formFeedback.includes('participant_agreement')&&formFeedback.includes('vida_plan'),'Completion feedback must explain verified canonical next steps');
 ok(!/client\.from|functions\.invoke|service_role/i.test(formFeedback),'Completion feedback must not create a parallel write path');
 ok(gate.includes("['system_admin','project_owner']")&&gate.includes('gir ikke automatisk VÍA-faglig handlingsrett'),'System-admin/project-owner boundary explanation missing');
-ok(gate.includes('VÍA-veikart → individuell GO/NO-GO → deltakeravtale og navngitt VIDA-eier → samlet Pilot-GO → siste SER-kontroll'),'VÍA→SER gate chain explanation missing');
+ok(gate.includes('VÍA-veikart → individuell GO/NO-GO → deltakeravtale og navngitt VIDA-eier → Felles-GO → siste SER-kontroll')&&gate.includes('Felles-GO krever riktig beslutningsansvarlig'),'VÍA→SER gate must preserve actual chain with user-facing Felles-GO and role boundary');
 ok(!gate.includes('client.')&&!gate.includes('.from(')&&!gate.includes('functions.invoke')&&!gate.includes('fetch('),'Role/gate guidance must remain presentation-only');
 
 console.log('live coherence 2026-09-25 form/workflow + event-driven showcase smoke: OK');
