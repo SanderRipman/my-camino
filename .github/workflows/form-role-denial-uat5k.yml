@@ -1,0 +1,23 @@
+name: UAT 5K denial vs MFA navigation
+on:
+  pull_request:
+    paths:
+      - 'portal/form-auth-continuity.js'
+      - 'portal/form-role-gate-guidance.js'
+      - 'portal/form-role-denial-uat5k-smoke.mjs'
+      - '.github/workflows/form-role-denial-uat5k.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  denial-navigation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check portal/form-auth-continuity.js && node --check portal/form-role-gate-guidance.js
+      - run: node portal/form-role-denial-uat5k-smoke.mjs
+      - run: node portal/role-form-readonly-uat5e-smoke.mjs
+      - run: node portal/form-qna-guidance-smoke.mjs
