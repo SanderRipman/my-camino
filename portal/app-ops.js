@@ -60,15 +60,37 @@ async function enhanceParticipantDetail(){
  try{
   const {data:p,error}=await opsClient.from('participants').select('id,stage').eq('id',participantId).maybeSingle();if(error||!p)return;
   const {data:{session}}=await opsClient.auth.getSession();if(!session)return;
-  const {data:grants}=await opsClient.from('role_grants').select('role_code,revoked_at,valid_until').eq('user_id',session.user.id);const staff=(grants||[]).some(g=>!g.revoked_at&&(!g.valid_until||new Date(g.valid_until)>new Date()));if(!staff)return;
-  let action='',label='',hint='',formKey='';
-  if(p.stage==='VIA'||p.stage==='READY_FOR_GO'){formKey='individual_go_no_go';label='Åpne individuell GO / NO-GO';hint='Formell beslutning tas i det versjonerte VÍA-skjemaet. Beslutningen er en egen gate – ikke en del av veikartet.'}
-  else if(p.stage==='POSTPONED'){formKey='individual_go_no_go';label='Ny individuell GO / NO-GO-vurdering';hint='Utsettelse er ikke avslag. Start ny vurdering først når avtalte avklaringer er fulgt opp.'}
+  const {data:grants}=await opsClient.from('role_grants').select('role_code,participant_id,pilot_id,revoked_at,valid_from,valid_until').eq('user_id',session.user.id);
+  const now=new Date();
+  const activeGrants=(grants||[]).filter(g=>!g.revoked_at&&(!g.valid_from||new Date(g.valid_from)<=now)&&(!g.valid_until||new Date(g.valid_until)>now));
+  if(!activeGrants.length)return;
+  // Read/clinical access is not ownership of the separate formal GO/NO-GO step.
+  // Only a task explicitly assigned to this user can be called the next action.
+  const viaGrant=activeGrants.some(g=>['via_owner','clinical_professional'].includes(g.role_code)
+    &&(!g.participant_id||g.participant_id===participantId)
+    &&(!g.pilot_id||((typeof pilotParticipants!=='undefined'?pilotParticipants:[])||[]).some(pp=>pp.participant_id===participantId&&pp.pilot_id===g.pilot_id&&pp.status==='ACTIVE')));
+  const assignedReview=viaGrant&&typeof tasks!=='undefined'&&Array.isArray(tasks)&&tasks.some(t=>t.participant_id===participantId
+    &&t.assignee_user_id===session.user.id
+    &&['OPEN','IN_PROGRESS','WAITING'].includes(t.status)
+    &&['via_go_review','via_roadmap_review','go_conditions','go_postponed_review','no_go_followup'].includes(t.workflow_key));
+  let action='',label='',hint='',formKey='',taskHref='';
+  if(p.stage==='VIA'||p.stage==='READY_FOR_GO'){
+    label=assignedReview?'Fortsett tildelt VÍA-vurdering':'VÍA-avklaringen følges opp av ansvarlig';
+    hint=assignedReview
+      ?'Åpne den tildelte oppgaven og les innsendt veikart før en separat individuell GO/NO-GO-beslutning. Ingen beslutning tas fra denne oversikten.'
+      :'Du har tilgang til denne deltakerreisen, men ingen tildelt beslutningsoppgave her. GO/NO-GO skal vurderes av riktig ansvarlig etter VÍA-gjennomgangen.';
+    if(assignedReview)taskHref='./#tasks';
+  }
+  else if(p.stage==='POSTPONED'){
+    label=assignedReview?'Følg opp utsatt VÍA-vurdering':'VÍA-vurderingen er utsatt';
+    hint=assignedReview?'Gå til den tildelte oppgaven. Ny GO/NO-GO krever at avtalte forhold er avklart.':'Ny vurdering tas av riktig ansvarlig når avtalte forhold er avklart.';
+    if(assignedReview)taskHref='./#tasks';
+  }
   else if(['GO','GO_WITH_CONDITIONS'].includes(p.stage)){action='START_SER';label='Kontroller og start SER';hint='Serveren krever deltakerens egen avtale/bekreftelse, lukket avtale-review, samlet Pilot-GO, navngitt VIDA-eier og eventuelle lukkede GO-vilkår.'}
   else if(p.stage==='SER'||p.stage==='VIDA'){lastEnhancedParticipant=participantId;return}
   else{lastEnhancedParticipant=participantId;return}
   const agreementLink=['GO','GO_WITH_CONDITIONS'].includes(p.stage)?`<a class="ghost" href="./form-runner.html?key=participant_agreement&participant=${encodeURIComponent(participantId)}">Avtale / beredskap</a>`:'';
-  detail.querySelector('#workflowGateCard')?.remove();const box=document.createElement('div');box.id='workflowGateCard';box.className='panel-card';box.style.marginTop='14px';box.innerHTML=`<p class="eyebrow">Neste gate</p><h3>${label}</h3><p>${hint}</p><div class="form-actions"><a class="ghost" href="./owners.html?participant=${encodeURIComponent(participantId)}">Ansvar / eiere</a>${agreementLink}${formKey?`<a class="primary" href="./form-runner.html?key=${encodeURIComponent(formKey)}&participant=${encodeURIComponent(participantId)}">${label}</a>`:`<button id="workflowGateButton" class="primary" type="button">${label}</button>`}</div><p id="workflowGateMessage" class="message" aria-live="polite"></p>`;detail.appendChild(box);lastEnhancedParticipant=participantId;
+  detail.querySelector('#workflowGateCard')?.remove();const box=document.createElement('div');box.id='workflowGateCard';box.className='panel-card';box.style.marginTop='14px';box.innerHTML=`<p class="eyebrow">Neste gate</p><h3>${label}</h3><p>${hint}</p><div class="form-actions"><a class="ghost" href="./owners.html?participant=${encodeURIComponent(participantId)}">Ansvar / eiere</a>${agreementLink}${taskHref?`<a class="primary" href="${taskHref}">Åpne tildelt oppgave</a>`:formKey?`<a class="primary" href="./form-runner.html?key=${encodeURIComponent(formKey)}&participant=${encodeURIComponent(participantId)}">${label}</a>`:action?`<button id="workflowGateButton" class="primary" type="button">${label}</button>`:''}</div><p id="workflowGateMessage" class="message" aria-live="polite"></p>`;detail.appendChild(box);lastEnhancedParticipant=participantId;
   const btn=box.querySelector('#workflowGateButton');if(btn)btn.addEventListener('click',async()=>{btn.disabled=true;const msg=box.querySelector('#workflowGateMessage');msg.textContent='Kontrollerer gate…';const {data,error}=await opsClient.functions.invoke('workflow-command',{body:{action,participantId}});const code=await workflowErrorCode(data,error);if(error||code){const map={PARTICIPANT_AGREEMENT_REQUIRED:'SER kan ikke startes: deltakeravtale, deltakerens egen bekreftelse eller staff-review er ikke ferdig. Åpne «Avtale / beredskap».',PILOT_GO_REQUIRED:'SER kan ikke startes: samlet Pilot-GO mangler eller siste Pilot-GO er ikke GO.',SER_REQUIRES_PILOT:'SER kan ikke startes: deltakeren er ikke knyttet til en aktiv pilot.',NAMED_VIDA_OWNER_REQUIRED:'SER kan ikke startes: navngitt VIDA-eier mangler. Åpne «Ansvar / eiere».',GO_CONDITIONS_OPEN:'SER kan ikke startes: minst ett GO-vilkår er fortsatt åpent. Åpne vilkårsoppgaven og send en ny formell GO / NO-GO-vurdering.',SER_REQUIRES_INDIVIDUAL_GO:'SER kan ikke startes: individuell GO mangler eller deltakeren er ikke i riktig beslutningsfase.',FORBIDDEN:'SER kan ikke startes: rollen din har ikke myndighet til denne overgangen.',MFA_REQUIRED:'SER kan ikke startes før Authenticator/tofaktor er bekreftet.',WORKFLOW_COMMAND_FAILED:'SER-kontrollen svarte ikke som forventet. Ingen data ble endret. Prøv igjen eller bruk oppgavekortet for å se gjeldende blocker.'};msg.textContent=map[code]||`SER kan ikke startes ennå (${code}). Ingen data ble endret.`;btn.disabled=false;return}msg.textContent='Overgang registrert.';lastEnhancedParticipant=null;setTimeout(()=>location.reload(),500)})
  }finally{opsBusy=false}
 }
