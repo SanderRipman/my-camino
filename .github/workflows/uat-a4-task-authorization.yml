@@ -1,0 +1,38 @@
+name: A4 synthetic task authorization
+
+on:
+  pull_request:
+    branches: [demo-uat]
+    paths:
+      - 'scripts/security/a4-task-authorization/**'
+      - '.github/workflows/uat-a4-task-authorization.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  node-policy-and-command:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Exercise candidate decisions and fake transaction boundary
+        run: node --test scripts/security/a4-task-authorization/contract.test.mjs
+
+  postgres-policy-fixture:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test candidate RLS on disposable PostgreSQL without networking
+        shell: bash
+        run: |
+          docker run --rm --network none -i --entrypoint bash postgres:16-bookworm -euc '
+            data="$(mktemp -d)"
+            chown postgres:postgres "$data"
+            gosu postgres initdb -D "$data" -A trust >/dev/null
+            gosu postgres pg_ctl -D "$data" -o "-c listen_addresses= -k $data" -w start >/dev/null
+            trap '\''gosu postgres pg_ctl -D "$data" -m fast -w stop >/dev/null'\'' EXIT
+            gosu postgres psql -X -v ON_ERROR_STOP=1 -h "$data" -U postgres -d postgres
+          ' < scripts/security/a4-task-authorization/rls.fixture.sql
