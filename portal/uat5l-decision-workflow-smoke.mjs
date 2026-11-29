@@ -88,7 +88,7 @@ const document={createElement:()=>({id:'',classList:{add(){}}}),querySelector:se
 const route=vm.createContext({location:{search:'?key=individual_go_no_go&participant='+MINA,replace(){}},document,client,
   session:null,grants:[],participants:[],pilots:[],pilotParticipants:[],definitions:[],versions:[],
   initPromise:null,initSeq:0,active:g=>!g.revoked_at,Date,Promise,setTimeout,clearTimeout,
-  $:s=>ui.get(s),fillParticipants(){},fillPilots(){},fillForms(){},applyQuery:()=>true,syncPilotFromParticipant(){},
+  URLSearchParams,$:s=>ui.get(s),fillParticipants(){},fillPilots(){},fillForms(){},applyQuery:()=>true,syncPilotFromParticipant(){},
   chooseForm:async()=>{selected=true},requestedContextReturnHref:()=> './'});
 vm.runInContext(fast,route);
 await new Promise(resolve=>setTimeout(resolve,40));
