@@ -1,7 +1,7 @@
 
 /* UAT 5M – overview clarity only. No global layout redesign. */
 #view-overview .compact-process{container-type:inline-size;min-width:0}
-#view-overview .compact-process>h3{white-space:normal!important;max-width:100%;overflow-wrap:normal;line-height:1.15!important}
+#view-overview article.compact-process>h3{white-space:normal!important;max-width:100%;overflow-wrap:normal;line-height:1.15!important}
 #view-overview .pulse-row[data-pulse-participant-link="1"]{
   display:grid;grid-template-columns:10px minmax(0,1fr) auto;
   grid-template-areas:"status-dot person status" ". cue cue";
@@ -47,6 +47,6 @@
   #view-overview #journeyMini .process-step .aidme-phase-subtitle{display:none!important}
 }
 @media(max-width:480px){
-  #view-overview .compact-process>h3{font-size:clamp(20px,5.25vw,25px)!important}
+  #view-overview article.compact-process>h3{font-size:clamp(20px,5.25vw,25px)!important}
   #view-overview .panel-card:has(#groupPulse){padding:17px!important}
 }
