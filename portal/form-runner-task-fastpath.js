@@ -7,6 +7,10 @@ if(!requestedKey||(!requestedParticipant&&!requestedPilot))return;
 // The previous LIST_CONTEXT path unnecessarily loaded eligible staff and assessments
 // before the reviewer could see an already submitted form.
 const scopedViaReadOnly=requestedKey==='via_roadmap'&&q.get('latest')==='1'&&!!requestedParticipant;
+// Individual GO/NO-GO needs only the exact RLS-visible participant and scoped
+// clinical/VÍA role. Avoid the heavy case-command LIST_CONTEXT staff roster read.
+const scopedDecisionRead=requestedKey==='individual_go_no_go'&&!!requestedParticipant;
+const scopedRlsParticipantRead=scopedViaReadOnly||scopedDecisionRead;
 const shortRetry=ms=>new Promise(resolve=>setTimeout(resolve,Math.min(ms,350)));
 
 const marker=document.createElement('section');
@@ -80,24 +84,24 @@ async function bootstrap(){
       retryFormRead(()=>client.from('form_versions').select('id,form_definition_id,version,schema_json,published_at,retired_at').order('version',{ascending:false}),shortRetry),
       retryFormRead(()=>client.from('pilots').select('id,organization_id,name,status,route_name,start_date,end_date').order('start_date',{ascending:false}),shortRetry),
       retryFormRead(()=>client.from('pilot_participants').select('pilot_id,participant_id,status'),shortRetry),
-      scopedViaReadOnly
+      scopedRlsParticipantRead
         ?retryFormRead(()=>client.from('participants').select('id,organization_id,code_name,stage,active').eq('id',requestedParticipant).eq('active',true).maybeSingle(),shortRetry)
         :client.functions.invoke('case-command',{body:{action:'LIST_CONTEXT',participantId:requestedParticipant}})
     ]),11000);if(seq!==initSeq)return;
 
     definitions=dRes.data||[];versions=vRes.data||[];pilots=pilotRes.data||[];pilotParticipants=ppRes.data||[];
-    const ctx=scopedViaReadOnly?{participant:ctxRes?.data||null,pilot:null}:ctxRes?.data;
+    const ctx=scopedRlsParticipantRead?{participant:ctxRes?.data||null,pilot:null}:ctxRes?.data;
     if(dRes.error||vRes.error||pilotRes.error||ppRes.error||ctxRes?.error||ctx?.error||!ctx?.participant){showFailure('Valgt skjema eller deltakerkontekst kunne ikke lastes med din tilgang. Ingen data er endret. Gå tilbake til oppgaven og prøv igjen.');return}
     // The participant is resolved by the caller's own Supabase RLS; never fabricate
     // it from the URL or a privileged service client. Require the competent role too.
-    if(scopedViaReadOnly&&!grants.some(g=>active(g)
+    if(scopedRlsParticipantRead&&!grants.some(g=>active(g)
       &&g.organization_id===ctx.participant.organization_id
       &&(!g.participant_id||g.participant_id===requestedParticipant)
       &&(!g.pilot_id||pilotParticipants.some(pp=>pp.participant_id===requestedParticipant&&pp.pilot_id===g.pilot_id&&pp.status==='ACTIVE'))
       &&['via_owner','clinical_professional'].includes(g.role_code))){
       showFailure('Du har ikke en aktiv VÍA-fagrolle for denne deltakeren. Ingen data er endret.');return;
     }
-    const org=scopedViaReadOnly?ctx.participant.organization_id:(grants.find(active)?.organization_id||pilots.find(p=>p.id===ctx.pilot?.id)?.organization_id||null);
+    const org=scopedRlsParticipantRead?ctx.participant.organization_id:(grants.find(active)?.organization_id||pilots.find(p=>p.id===ctx.pilot?.id)?.organization_id||null);
     participants=[{id:ctx.participant.id,organization_id:org,code_name:ctx.participant.code_name,stage:ctx.participant.stage,user_id:null,active:true}];
     if(ctx.pilot?.id&&!pilotParticipants.some(x=>x.participant_id===requestedParticipant&&x.pilot_id===ctx.pilot.id&&x.status==='ACTIVE'))pilotParticipants.push({pilot_id:ctx.pilot.id,participant_id:requestedParticipant,status:'ACTIVE'});
 
