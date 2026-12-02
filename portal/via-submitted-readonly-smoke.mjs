@@ -60,8 +60,19 @@ async function scenario({aal2=true,grant=true,submitted=true,visible=true}={}){
   };
   const client={
     auth:{
-      getSession:async()=>({data:{session:{user:{id:'synthetic-staff'}}}}),
-      mfa:{getAuthenticatorAssuranceLevel:async()=>({data:{currentLevel:aal2?'aal2':'aal1'}})}
+      getSession:async()=>({data:{session:{user:{id:'synthetic-staff'},access_token:'fixture-token'}}}),
+      getUser:async token=>{
+        assert.equal(token,'fixture-token');
+        return {data:{user:{id:'synthetic-staff'}}};
+      },
+      onAuthStateChange(callback){
+        assert.equal(typeof callback,'function');
+        return {data:{subscription:{unsubscribe(){}}}};
+      },
+      mfa:{getAuthenticatorAssuranceLevel:async token=>{
+        assert.equal(token,'fixture-token');
+        return {data:{currentLevel:aal2?'aal2':'aal1'}};
+      }}
     },
     from(table){
       reads.push(table);

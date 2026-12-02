@@ -11,7 +11,11 @@ const api='http://127.0.0.1:54321';
 const mail='http://127.0.0.1:54324';
 const portal='http://127.0.0.1:4173';
 if(process.env.A7_DISPOSABLE!=='1')throw new Error('Disposable Auth is required');
-const local=JSON.parse(execFileSync('supabase',['status','-o','json'],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
+// The CI browser container has no Docker socket. Use a read-only status snapshot
+// from the same disposable host stack, or the CLI when running locally.
+const local=JSON.parse(process.env.A7_LOCAL_STATUS_FILE
+  ?await readFile(process.env.A7_LOCAL_STATUS_FILE,'utf8')
+  :execFileSync('supabase',['status','-o','json'],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
 assert.match(local.API_URL,/^http:\/\/(127\.0\.0\.1|localhost):54321$/);
 const anon=local.ANON_KEY;
 const service=local.SERVICE_ROLE_KEY;
