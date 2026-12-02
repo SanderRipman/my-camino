@@ -7,7 +7,7 @@ extra_search_path = ["public", "extensions"]
 [db]
 port = 54322
 shadow_port = 54320
-major_version = 16
+major_version = 17
 [db.seed]
 enabled = false
 [studio]
@@ -34,6 +34,6 @@ enroll_enabled = true
 verify_enabled = true
 [edge_runtime]
 enabled = true
-policy = "oneshot"
+policy = "per_worker"
 [functions.a6-task]
 verify_jwt = true
