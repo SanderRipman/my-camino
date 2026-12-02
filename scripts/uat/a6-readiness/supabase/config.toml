@@ -23,10 +23,10 @@ enabled = false
 enabled = true
 site_url = "http://127.0.0.1:54321"
 additional_redirect_urls = ["http://127.0.0.1:54321/portal/"]
-enable_signup = false
+enable_signup = true
 jwt_expiry = 3600
 [auth.email]
-enable_signup = false
+enable_signup = true
 enable_confirmations = true
 secure_password_change = true
 [auth.mfa.totp]
