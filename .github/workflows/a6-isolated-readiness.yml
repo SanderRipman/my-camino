@@ -1,0 +1,62 @@
+name: A6 isolated release readiness
+
+on:
+  pull_request:
+    branches: [demo-uat]
+    paths:
+      - 'scripts/uat/a6-readiness/**'
+      - '.github/workflows/a6-isolated-readiness.yml'
+      - 'portal/app-auth-return.js'
+      - 'portal/app-ux.js'
+
+permissions:
+  contents: read
+
+jobs:
+  database:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: scripts/uat/a6-readiness
+    steps:
+      - uses: actions/checkout@v4
+      - name: Execute the reviewed policy and command on disposable PostgreSQL
+        shell: bash
+        run: |
+          cat postgres-prelude.sql supabase/migrations/*.sql seed.sql postgres-proof.sql | docker run --rm --network none -i --entrypoint bash postgres:16-bookworm -euc '
+            pg_data="$(mktemp -d)"
+            chown postgres:postgres "$pg_data"
+            gosu postgres initdb -D "$pg_data" -A trust >/dev/null
+            gosu postgres pg_ctl -D "$pg_data" -o "-c listen_addresses= -k $pg_data" -w start >/dev/null
+            gosu postgres psql -X -v ON_ERROR_STOP=1 -v worker=50000000-0000-4000-8000-000000000001 -v outsider=50000000-0000-4000-8000-000000000002 -v traveler=50000000-0000-4000-8000-000000000003 -v other=50000000-0000-4000-8000-000000000004 -h "$pg_data" -U postgres -d postgres
+          '
+  authenticated-candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      A6_DISPOSABLE: '1'
+    defaults:
+      run:
+        working-directory: scripts/uat/a6-readiness
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: supabase/setup-cli@v2
+        with:
+          version: '2.75.0'
+      - name: Start the disposable, local-only candidate
+        run: |
+          supabase --version
+          supabase start --help >/dev/null
+          supabase start > /tmp/a6-start.log 2>&1 || {
+            grep -Ei 'Error|Failed|Fatal|migration|excluded|unhealthy' /tmp/a6-start.log | head -30 | sed -E 's/(eyJ[A-Za-z0-9._-]+|sb_(publishable|secret)_[A-Za-z0-9_-]+)/[redacted]/g' || true
+            exit 1
+          }
+      - name: Run authenticated Auth, PostgREST and Edge integration
+        run: node --test stack.test.mjs
+      - name: Dispose of the isolated stack
+        if: always()
+        run: supabase stop --no-backup
