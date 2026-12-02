@@ -1,0 +1,36 @@
+project_id = "a7_frontend"
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "storage"]
+extra_search_path = ["public", "extensions"]
+[db]
+port = 54322
+shadow_port = 54320
+major_version = 17
+[db.seed]
+enabled = false
+[studio]
+enabled = false
+[inbucket]
+enabled = true
+port = 54324
+[storage]
+enabled = false
+[analytics]
+enabled = false
+[auth]
+enabled = true
+site_url = "http://127.0.0.1:4173"
+additional_redirect_urls = ["http://127.0.0.1:4173/portal/"]
+enable_signup = true
+jwt_expiry = 3600
+[auth.email]
+enable_signup = true
+enable_confirmations = true
+secure_password_change = true
+[auth.mfa.totp]
+enroll_enabled = true
+verify_enabled = true
+[edge_runtime]
+enabled = false

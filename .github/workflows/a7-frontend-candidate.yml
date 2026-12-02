@@ -1,0 +1,57 @@
+name: A7 frontend browser and release artifacts
+on:
+  pull_request:
+    branches: [demo-uat]
+    paths:
+      - 'scripts/uat/a7-frontend/**'
+      - '.github/workflows/a7-frontend-candidate.yml'
+      - 'portal/app-auth-return.js'
+      - 'portal/app-ux.js'
+      - 'portal/via-submitted-readonly.js'
+      - 'portal/ux.css'
+      - 'portal/service-worker.js'
+      - 'netlify-build-router.mjs'
+permissions:
+  contents: read
+jobs:
+  browser-auth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: scripts/uat/a7-frontend
+    env:
+      A7_DISPOSABLE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: supabase/setup-cli@v2
+        with:
+          version: '2.75.0'
+      - name: Install pinned browser and official Auth SDK
+        run: |
+          npm install --no-save --no-package-lock @supabase/supabase-js@2.57.4 playwright@1.56.1
+          npx playwright install --with-deps chromium webkit
+      - name: Start local Auth, PostgREST and SMTP
+        run: |
+          supabase start > /tmp/a7-frontend-start.log 2>&1 || {
+            grep -Ei 'Error|Failed|Fatal|migration|excluded|unhealthy' /tmp/a7-frontend-start.log | head -30 | sed -E 's/(eyJ[A-Za-z0-9._-]+|sb_(publishable|secret)_[A-Za-z0-9_-]+)/[redacted]/g' || true
+            exit 1
+          }
+      - name: Exercise portal recovery against the real SDK and local Auth
+        run: node --test browser.test.mjs
+      - name: Dispose of synthetic accounts and local mail
+        if: always()
+        run: supabase stop --no-backup
+  release-artifacts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify each real target and explicit retired routes
+        run: node --test scripts/uat/a7-frontend/artifacts.test.mjs
