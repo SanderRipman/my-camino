@@ -20,6 +20,28 @@ CREATE TABLE a6_task_private.attestations (
 REVOKE ALL ON a6_task_private.task_rules,a6_task_private.attestations FROM PUBLIC,anon,authenticated;
 GRANT ALL ON a6_task_private.task_rules,a6_task_private.attestations TO service_role;
 
+-- Critical work requires an actual pilot membership independently of grant scope.
+CREATE FUNCTION a6_task_private.task_needs_pilot(t public.tasks, capability text)
+RETURNS boolean LANGUAGE sql IMMUTABLE SET search_path='' AS $
+  SELECT capability='manage_ser_tasks'
+    OR t.task_type IN ('SER_DAILY','SER','SOS','INCIDENT')
+    OR coalesce(t.workflow_key ~ '^(ser_|sos:)',false)
+$;
+CREATE FUNCTION a6_task_private.pilot_matches(t public.tasks)
+RETURNS boolean LANGUAGE sql STABLE SET search_path='' AS $
+  SELECT EXISTS (
+    SELECT 1 FROM public.pilot_participants m
+    JOIN public.pilots pi ON pi.id=m.pilot_id AND pi.organization_id=t.organization_id
+    JOIN public.participants part ON part.id=m.participant_id AND part.organization_id=t.organization_id
+    WHERE m.pilot_id=t.pilot_id AND m.participant_id=t.participant_id
+      AND m.status='ACTIVE' AND pi.status='ACTIVE' AND part.active
+  )
+$;
+REVOKE ALL ON FUNCTION a6_task_private.task_needs_pilot(public.tasks,text),
+  a6_task_private.pilot_matches(public.tasks) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION a6_task_private.task_needs_pilot(public.tasks,text),
+  a6_task_private.pilot_matches(public.tasks) TO service_role;
+
 CREATE FUNCTION a6_task_private.staff_matches(t public.tasks, op text, actor uuid, at_time timestamptz)
 RETURNS boolean LANGUAGE sql STABLE SET search_path='' AS $$
   SELECT t.audience IN ('STAFF','BOTH') AND EXISTS (
@@ -30,11 +52,10 @@ RETURNS boolean LANGUAGE sql STABLE SET search_path='' AS $$
     WHERE rule.workflow_key=t.workflow_key AND g.user_id=actor AND g.organization_id=t.organization_id
       AND g.revoked_at IS NULL AND g.valid_from<=at_time AND (g.valid_until IS NULL OR at_time<g.valid_until)
       AND (g.participant_id IS NULL OR g.participant_id=t.participant_id)
-      AND (g.pilot_id IS NULL OR (g.pilot_id=t.pilot_id AND
-        (t.participant_id IS NULL OR EXISTS (
-          SELECT 1 FROM public.pilot_participants m
-          WHERE m.pilot_id=t.pilot_id AND m.participant_id=t.participant_id AND m.status='ACTIVE'
-        ))))
+      AND (g.pilot_id IS NULL OR g.pilot_id=t.pilot_id)
+      AND (NOT a6_task_private.task_needs_pilot(t,rule.capability) OR
+        (rule.attestation_version IS NOT NULL AND a6_task_private.pilot_matches(t)))
+      AND (g.pilot_id IS NULL OR t.participant_id IS NULL OR a6_task_private.pilot_matches(t))
       AND (rule.attestation_version IS NULL OR EXISTS (
         SELECT 1 FROM a6_task_private.attestations a
         WHERE a.grant_id=g.id AND a.source_version=rule.attestation_version AND a.revoked_at IS NULL
@@ -86,7 +107,7 @@ REVOKE ALL ON FUNCTION public.a6_my_tasks() FROM PUBLIC,anon;
 GRANT EXECUTE ON FUNCTION public.a6_my_tasks() TO authenticated;
 
 -- Invoker RPC intended only for the service credential used by the verified Edge function.
--- Locks are task -> classification -> staff/capability/grant -> relevant membership/attestation.
+-- Locks are task -> classification -> staff/capability/grant -> pilot/participant/membership -> attestation.
 CREATE FUNCTION public.a6_task_command(
   p_actor uuid, p_aal text, p_task uuid, p_action text,
   p_expected timestamptz DEFAULT NULL, p_status text DEFAULT NULL, p_note text DEFAULT NULL
@@ -105,6 +126,10 @@ BEGIN
   IF NOT FOUND OR t.audience NOT IN ('STAFF','BOTH') THEN RETURN jsonb_build_object('error','FORBIDDEN'); END IF;
   SELECT * INTO r FROM a6_task_private.task_rules WHERE workflow_key=t.workflow_key FOR SHARE;
   IF NOT FOUND THEN RETURN jsonb_build_object('error','FORBIDDEN'); END IF;
+  IF a6_task_private.task_needs_pilot(t,r.capability)
+      AND (r.attestation_version IS NULL OR NOT a6_task_private.pilot_matches(t)) THEN
+    RETURN jsonb_build_object('error','FORBIDDEN');
+  END IF;
 
   SELECT rg.* INTO g
   FROM public.role_grants rg
@@ -113,10 +138,8 @@ BEGIN
   WHERE rg.user_id=p_actor AND rg.organization_id=t.organization_id AND rg.revoked_at IS NULL
     AND rg.valid_from<=clock_timestamp() AND (rg.valid_until IS NULL OR clock_timestamp()<rg.valid_until)
     AND (rg.participant_id IS NULL OR rg.participant_id=t.participant_id)
-    AND (rg.pilot_id IS NULL OR (rg.pilot_id=t.pilot_id AND (t.participant_id IS NULL OR EXISTS (
-      SELECT 1 FROM public.pilot_participants m WHERE m.pilot_id=t.pilot_id
-        AND m.participant_id=t.participant_id AND m.status='ACTIVE'
-    ))))
+    AND (rg.pilot_id IS NULL OR rg.pilot_id=t.pilot_id)
+    AND (rg.pilot_id IS NULL OR t.participant_id IS NULL OR a6_task_private.pilot_matches(t))
     AND (t.assignee_user_id=p_actor OR (p_action='CONTEXT' AND r.queue_context) OR (p_action='STATUS' AND r.delegate_status))
     AND (r.attestation_version IS NULL OR EXISTS (
       SELECT 1 FROM a6_task_private.attestations a
@@ -124,9 +147,12 @@ BEGIN
     ))
   ORDER BY rg.id LIMIT 1 FOR SHARE OF rg,rp,s;
   IF NOT FOUND THEN RETURN jsonb_build_object('error','FORBIDDEN'); END IF;
-  IF g.pilot_id IS NOT NULL AND t.participant_id IS NOT NULL THEN
-    PERFORM 1 FROM public.pilot_participants m WHERE m.pilot_id=t.pilot_id AND m.participant_id=t.participant_id
-      AND m.status='ACTIVE' FOR SHARE;
+  IF a6_task_private.task_needs_pilot(t,r.capability) OR (g.pilot_id IS NOT NULL AND t.participant_id IS NOT NULL) THEN
+    PERFORM 1 FROM public.pilot_participants m
+    JOIN public.pilots pi ON pi.id=m.pilot_id AND pi.organization_id=t.organization_id
+    JOIN public.participants part ON part.id=m.participant_id AND part.organization_id=t.organization_id
+    WHERE m.pilot_id=t.pilot_id AND m.participant_id=t.participant_id
+      AND m.status='ACTIVE' AND pi.status='ACTIVE' AND part.active FOR SHARE OF pi,part,m;
     IF NOT FOUND THEN RETURN jsonb_build_object('error','FORBIDDEN'); END IF;
   END IF;
   IF r.attestation_version IS NOT NULL THEN
@@ -155,7 +181,7 @@ BEGIN
     RETURN jsonb_build_object('error','DECISION_NOTE_REQUIRED');
   END IF;
   next_at := greatest(clock_timestamp(),t.updated_at+interval '1 microsecond');
-  UPDATE public.tasks SET status=p_status::public.task_status,updated_at=next_at WHERE id=t.id;
+  UPDATE public.tasks SET status=p_status::public.aidme_task_status,updated_at=next_at WHERE id=t.id;
   INSERT INTO public.workflow_events (organization_id,participant_id,pilot_id,actor_user_id,event_type,source_type,source_id,metadata)
   VALUES (t.organization_id,t.participant_id,t.pilot_id,p_actor,'TASK_STATUS_CHANGE','task',t.id::text,
     jsonb_build_object('from_status',t.status,'to_status',p_status,'decision_note',nullif(note,'')));

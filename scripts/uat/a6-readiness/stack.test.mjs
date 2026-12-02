@@ -14,7 +14,7 @@ const anon=status.ANON_KEY,service=status.SERVICE_ROLE_KEY;
 assert.ok(anon&&service,'Disposable JWT keys required');
 const initial='Fixture!'+randomBytes(12).toString('hex');
 const updated='Changed!'+randomBytes(12).toString('hex');
-const revisionKey=id=>'40000000-0000-4000-8000-00000000000'+id;
+const revisionKey=id=>'40000000-0000-4000-8000-'+String(id).padStart(12,'0');
 const grantId='30000000-0000-4000-8000-000000000001';
 const email=key=>key+'@example.test';
 const retries=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -174,6 +174,9 @@ test('Pilot scope and current server attestation are required for the same grant
     INSERT INTO public.role_grants(id,organization_id,user_id,role_code,participant_id,pilot_id,valid_from)
     VALUES ('30000000-0000-4000-8000-000000000008','20000000-0000-4000-8000-000000000001',
       :'worker','ser_lead','10000000-0000-4000-8000-000000000001','60000000-0000-4000-8000-000000000001',clock_timestamp());
+    INSERT INTO public.pilots VALUES
+      ('60000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','ACTIVE'),
+      ('60000000-0000-4000-8000-000000000002','20000000-0000-4000-8000-000000000001','ACTIVE');
     INSERT INTO public.pilot_participants VALUES
       ('60000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','ACTIVE');
     INSERT INTO public.tasks(id,organization_id,participant_id,pilot_id,title,assignee_user_id,audience,task_type,workflow_key)
@@ -189,6 +192,60 @@ test('Pilot scope and current server attestation are required for the same grant
   assert.equal((await context(workerAal2,9)).status,403);
   sql("UPDATE a6_task_private.attestations SET revoked_at=clock_timestamp() WHERE grant_id='30000000-0000-4000-8000-000000000008';");
   assert.equal((await context(workerAal2,8)).status,403);
+});
+
+test('A7: membership and active pilot are required for broad and participant-only critical grants on SELECT, CONTEXT and STATUS',async()=>{
+  const org='20000000-0000-4000-8000-000000000001';
+  const participant='10000000-0000-4000-8000-000000000001';
+  const pilot='60000000-0000-4000-8000-000000000001';
+  const otherPilot='60000000-0000-4000-8000-000000000002';
+  sql(`
+    INSERT INTO public.role_grants(id,organization_id,user_id,role_code,participant_id,valid_from)
+    VALUES ('30000000-0000-4000-8000-000000000021','${org}',:'worker','ser_lead',NULL,clock_timestamp()),
+           ('30000000-0000-4000-8000-000000000022','${org}',:'worker','ser_lead','${participant}',clock_timestamp());
+    INSERT INTO a6_task_private.attestations VALUES
+      ('30000000-0000-4000-8000-000000000021','a6-example',NULL),
+      ('30000000-0000-4000-8000-000000000022','a6-example',NULL);
+    INSERT INTO public.tasks(id,organization_id,participant_id,pilot_id,title,assignee_user_id,audience,task_type,workflow_key)
+    VALUES ('40000000-0000-4000-8000-000000000021','${org}','${participant}','${otherPilot}','A7 fixture',:'worker','STAFF','SER','ser_test_critical'),
+           ('40000000-0000-4000-8000-000000000022','${org}','${participant}',NULL,'A7 missing pilot',:'worker','STAFF','SER','ser_test_critical');
+  `,['-v','worker='+actors.worker]);
+  const revision=(await getTask(21)).updated_at;
+  async function check(id,allowed,applyStatus=false){
+    const row=await rest('/tasks?select=id&id=eq.'+revisionKey(id),{token:workerAal2});
+    assert.equal(row.status,200);
+    assert.equal(row.data.length,allowed?1:0);
+    assert.equal((await context(workerAal2,id)).status,allowed?200:403);
+    if(!allowed||applyStatus){
+      const status=await edge(workerAal2,{action:'STATUS',taskId:revisionKey(id),expected:revision,status:'DONE',note:'Synthetic A7'});
+      assert.equal(status.status,allowed?200:403);
+    }
+  }
+  await check(21,false);
+  await check(22,false);
+  sql(`UPDATE public.role_grants SET revoked_at=clock_timestamp() WHERE id='30000000-0000-4000-8000-000000000021';`);
+  await check(21,false);
+  sql(`INSERT INTO public.pilot_participants VALUES ('${otherPilot}','${participant}','ACTIVE');
+       UPDATE public.pilots SET status='CLOSED' WHERE id='${otherPilot}';`);
+  await check(21,false);
+  sql(`UPDATE public.pilots SET status='ACTIVE' WHERE id='${otherPilot}';`);
+  await check(21,true);
+  const lock=spawn('docker',['exec','-i','supabase_db_a6_readiness','psql','-U','postgres','-d','postgres','-X','-v','ON_ERROR_STOP=1'],{stdio:['pipe','pipe','inherit']});
+  let output='';
+  const ready=new Promise(resolve=>{lock.stdout.on('data',chunk=>{output+=chunk;if(output.includes('A7_MEMBERSHIP_LOCKED'))resolve(true)})});
+  const closed=new Promise(resolve=>{lock.on('close',resolve);lock.on('error',()=>resolve(-1))});
+  lock.stdin.end("BEGIN;\nUPDATE public.pilot_participants SET status='INACTIVE' WHERE pilot_id='"+otherPilot+"' AND participant_id='"+participant+"';\n"+
+    "\\echo A7_MEMBERSHIP_LOCKED\nSELECT pg_sleep(1.5);\nCOMMIT;\n");
+  assert.equal(await Promise.race([ready,closed.then(()=>false),retries(4000).then(()=>false)]),true);
+  assert.equal((await edge(workerAal2,{action:'STATUS',taskId:revisionKey(21),expected:revision,status:'DONE',note:'Synthetic A7 race'})).status,403);
+  assert.equal(await closed,0);
+  assert.equal((await getTask(21)).updated_at,revision);
+  await check(21,false);
+  sql(`UPDATE public.pilot_participants SET status='ACTIVE' WHERE pilot_id='${otherPilot}' AND participant_id='${participant}';`);
+  await check(21,true,true);
+  sql(`UPDATE public.role_grants SET valid_until=clock_timestamp() WHERE id='30000000-0000-4000-8000-000000000022';`);
+  await check(21,false);
+  assert.equal((await context(workerAal2,6)).status,200,'Unrelated VÍA without a pilot stays available');
 });
 
 test('Concurrent grant revocation wins before an already-started status request',async()=>{
