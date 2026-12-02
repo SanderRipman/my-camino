@@ -28,6 +28,8 @@ async function maybeResumeAuthReturn({routeToSecurity=true}={}){
   try{
     const {data:{session:currentSession}}=await client.auth.getSession();if(!currentSession)return false;
     const {data}=await client.auth.mfa.getAuthenticatorAssuranceLevel();
+    const latest=readAuthReturnIntent();
+    if(!latest||latest.target!==intent.target||latest.createdAt!==intent.createdAt)return false;
     if(data?.currentLevel==='aal2'){
       clearAuthReturnIntent();
       location.replace(intent.target);
