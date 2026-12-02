@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHmac, randomBytes} from 'node:crypto';
 import {readFileSync} from 'node:fs';
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawn} from 'node:child_process';
 import test from 'node:test';
 import vm from 'node:vm';
 
@@ -167,6 +167,49 @@ test('real parallel requests commit exactly one status and decision audit; audit
   assert.equal((await update(6,'Synthetic audit rollback',original)).status,503);
   assert.deepEqual(await getTask(6),original);
   assert.deepEqual(checked(await rest('/workflow_events?source_id=eq.'+revisionKey(6)+'&select=id',{key:service})),[]);
+});
+
+test('Pilot scope and current server attestation are required for the same grant',async()=>{
+  sql(`
+    INSERT INTO public.role_grants(id,organization_id,user_id,role_code,participant_id,pilot_id,valid_from)
+    VALUES ('30000000-0000-4000-8000-000000000008','20000000-0000-4000-8000-000000000001',
+      :'worker','ser_lead','10000000-0000-4000-8000-000000000001','60000000-0000-4000-8000-000000000001',clock_timestamp());
+    INSERT INTO public.pilot_participants VALUES
+      ('60000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','ACTIVE');
+    INSERT INTO public.tasks(id,organization_id,participant_id,pilot_id,title,assignee_user_id,audience,task_type,workflow_key)
+    VALUES
+      ('40000000-0000-4000-8000-000000000008','20000000-0000-4000-8000-000000000001',
+       '10000000-0000-4000-8000-000000000001','60000000-0000-4000-8000-000000000001','Pilot fixture',:'worker','STAFF','SER','ser_test_critical'),
+      ('40000000-0000-4000-8000-000000000009','20000000-0000-4000-8000-000000000001',
+       '10000000-0000-4000-8000-000000000001','60000000-0000-4000-8000-000000000002','Other pilot fixture',:'worker','STAFF','SER','ser_test_critical');
+  `,['-v','worker='+actors.worker]);
+  assert.equal((await context(workerAal2,8)).status,403);
+  sql("INSERT INTO a6_task_private.attestations VALUES ('30000000-0000-4000-8000-000000000008','a6-example',NULL);");
+  assert.equal((await context(workerAal2,8)).status,200);
+  assert.equal((await context(workerAal2,9)).status,403);
+  sql("UPDATE a6_task_private.attestations SET revoked_at=clock_timestamp() WHERE grant_id='30000000-0000-4000-8000-000000000008';");
+  assert.equal((await context(workerAal2,8)).status,403);
+});
+
+test('Concurrent grant revocation wins before an already-started status request',async()=>{
+  const original=await getTask(6);
+  const worker=spawn('docker',['exec','-i','supabase_db_a6_readiness','psql','-U','postgres','-d','postgres','-X','-v','ON_ERROR_STOP=1'],
+    {stdio:['pipe','pipe','inherit']});
+  let marker='',markReady,exitCode;
+  const ready=new Promise(resolve=>{markReady=resolve});
+  const close=new Promise(resolve=>{worker.on('close',code=>{exitCode=code;resolve()});worker.on('error',()=>{exitCode=-1;resolve()})});
+  worker.stdout.on('data',chunk=>{marker+=chunk;if(marker.includes('A6_REVOCATION_READY'))markReady(true)});
+  worker.stdin.end(
+    "BEGIN;\nUPDATE public.role_grants SET revoked_at=clock_timestamp() WHERE id='30000000-0000-4000-8000-000000000001';\n"+
+    "\\echo A6_REVOCATION_READY\nSELECT pg_sleep(1.5);\nCOMMIT;\n");
+  const locked=await Promise.race([ready,close.then(()=>false),retries(4000).then(()=>false)]);
+  assert.equal(locked,true,'Synthetic grant update has acquired the database row lock');
+  const result=await edge(workerAal2,{action:'STATUS',taskId:revisionKey(6),expected:original.updated_at,status:'DONE',note:'Synthetic parallel decision'});
+  await close;
+  assert.equal(exitCode,0);
+  assert.equal(result.status,403);
+  assert.deepEqual(await getTask(6),original);
+  assert.equal((await rest('/role_grants?id=eq.'+grantId,privileged('PATCH',{revoked_at:null}))).status,204);
 });
 
 test('expiry, profile deactivation and revoke apply to the same still-authenticated session',async()=>{
