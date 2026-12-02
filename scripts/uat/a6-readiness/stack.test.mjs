@@ -136,6 +136,15 @@ test('public table writes and direct privileged RPC fail for authenticated calle
 });
 
 test('Edge checks assurance, grants, queue versus assignment, tenant, and minimal context',async()=>{
+  const missing=await fetch(origin+'/functions/v1/a6-task',{
+    method:'POST',headers:{apikey:anon,'content-type':'application/json'},
+    body:JSON.stringify({action:'CONTEXT',taskId:revisionKey(1)})
+  });
+  assert.equal(missing.status,401);
+  assert.deepEqual(await missing.json(),{error:'AUTH_REQUIRED'});
+  const invalid=await context({access_token:'invalid-fixture-session'},1);
+  assert.equal(invalid.status,401);
+  assert.deepEqual(invalid.data,{error:'AUTH_REQUIRED'});
   const ok=checked(await context(workerAal2,1));
   assert.deepEqual(Object.keys(ok.task).sort(),['id','severity','status','title','updated_at']);
   for(const [actor,id] of [[workerAal1,1],[workerAal2,2],[workerAal2,5],[workerAal2,7],[outsider,1],[traveler,3]]){
