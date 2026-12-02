@@ -1,0 +1,40 @@
+name: A5 recovery, privacy and form routing
+
+on:
+  pull_request:
+    branches: [demo-uat]
+    paths:
+      - '.github/workflows/a5-auth-privacy-form.yml'
+      - 'netlify-build-router.mjs'
+      - 'portal/app-ux.js'
+      - 'portal/app-auth-return.js'
+      - 'portal/password-recovery-feedback-a2.test.mjs'
+      - 'portal/analysis-hub-uat.js'
+      - 'portal/analysis-hub-uat-smoke.mjs'
+      - 'portal/app-form-workflow-bridge.js'
+      - 'portal/via-submitted-readonly.*'
+      - 'portal/a5-*.test.mjs'
+      - 'scripts/qa/a5-role-renewal-review.test.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  recovery-privacy-form:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build portal and verify the generated JavaScript
+        run: |
+          node portal/build-app.mjs
+          node --check portal/app.js
+      - name: Test recovery, release routes and submitted VÍA viewer without external services
+        run: node --test portal/password-recovery-feedback-a2.test.mjs portal/a5-privacy-build.test.mjs portal/a5-via-card-readonly.test.mjs scripts/qa/a5-role-renewal-review.test.mjs
+      - name: Keep analysis and approved staff form regressions
+        run: |
+          node portal/analysis-hub-uat-smoke.mjs
+          node portal/staff-via-readonly-bootstrap-uat3y-smoke.mjs
+          node portal/via-submitted-readonly-smoke.mjs
