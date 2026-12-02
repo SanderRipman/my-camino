@@ -31,7 +31,9 @@ async function api(path,{method='GET',body,token,key=anon}={}){
   return {status:res.status,data,location:res.headers.get('location')};
 }
 function checked(result,status=200){
-  assert.equal(result.status,status,'Request completed with expected HTTP status (no response body logged)');
+  const code=result.data?.error_code??result.data?.code;
+  const detail=typeof code==='string'&&/^[a-z][a-z0-9_]{1,60}$/.test(code)?' ('+code+')':'';
+  assert.equal(result.status,status,'Expected HTTP status'+detail);
   return result.data;
 }
 const auth=(path,opts)=>api('/auth/v1'+path,opts);
