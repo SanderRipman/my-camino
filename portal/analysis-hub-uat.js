@@ -3,7 +3,13 @@
   // Presentation-only tabs; all operative access checks remain the portal's responsibility.
   const tabs=document.getElementById('analysisHubTabs');
   const frame=document.getElementById('analysisEmbeddedFrame');
-  if(!tabs||!frame)return;
+  if(!tabs)return;
+  frame?.remove();
+  for(const link of document.querySelectorAll('a[href="./measurement-comparison-preview.html"]')){
+    const note=document.createElement('span');
+    note.textContent='Den syntetiske sammenligningen er tatt ut av portalen.';
+    link.replaceWith(note);
+  }
   const panels={
     aidme:document.getElementById('analysisHubAidme'),
     sources:document.getElementById('analysisHubSources'),
@@ -36,14 +42,6 @@
     event.preventDefault();
     const next=event.key==='Home'?0:event.key==='End'?buttons.length-1:(current+(event.key==='ArrowRight'?1:-1)+buttons.length)%buttons.length;
     activate(buttons[next].dataset.analysisMode,true);
-  });
-  // Opaque-origin, sandboxed iframe shares *only its height* with the parent, never data.
-  window.addEventListener('message',event=>{
-    if(event.source!==frame.contentWindow)return;
-    const payload=event.data;
-    if(!payload||payload.type!=='aidme:synthetic-report-height'||!Number.isFinite(payload.height))return;
-    const height=Math.round(Math.max(650,Math.min(8500,payload.height)));
-    frame.style.height=height+'px';
   });
   activate('aidme');
 })();
