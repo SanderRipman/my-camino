@@ -22,13 +22,13 @@ GRANT ALL ON a6_task_private.task_rules,a6_task_private.attestations TO service_
 
 -- Critical work requires an actual pilot membership independently of grant scope.
 CREATE FUNCTION a6_task_private.task_needs_pilot(t public.tasks, capability text)
-RETURNS boolean LANGUAGE sql IMMUTABLE SET search_path='' AS $
+RETURNS boolean LANGUAGE sql IMMUTABLE SET search_path='' AS $$
   SELECT capability='manage_ser_tasks'
     OR t.task_type IN ('SER_DAILY','SER','SOS','INCIDENT')
     OR coalesce(t.workflow_key ~ '^(ser_|sos:)',false)
-$;
+$$;
 CREATE FUNCTION a6_task_private.pilot_matches(t public.tasks)
-RETURNS boolean LANGUAGE sql STABLE SET search_path='' AS $
+RETURNS boolean LANGUAGE sql STABLE SET search_path='' AS $$
   SELECT EXISTS (
     SELECT 1 FROM public.pilot_participants m
     JOIN public.pilots pi ON pi.id=m.pilot_id AND pi.organization_id=t.organization_id
@@ -36,7 +36,7 @@ RETURNS boolean LANGUAGE sql STABLE SET search_path='' AS $
     WHERE m.pilot_id=t.pilot_id AND m.participant_id=t.participant_id
       AND m.status='ACTIVE' AND pi.status='ACTIVE' AND part.active
   )
-$;
+$$;
 REVOKE ALL ON FUNCTION a6_task_private.task_needs_pilot(public.tasks,text),
   a6_task_private.pilot_matches(public.tasks) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION a6_task_private.task_needs_pilot(public.tasks,text),
