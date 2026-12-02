@@ -60,3 +60,14 @@ jobs:
       - name: Dispose of the isolated stack
         if: always()
         run: supabase stop --no-backup
+  field-and-participant:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check field prototype, participant adapter and publish boundary
+        working-directory: scripts/uat/a6-readiness
+        run: node --test field-readiness.test.mjs participant/workspace.test.mjs publish-boundary.test.mjs
