@@ -58,7 +58,8 @@ async function viewerHarness(opts={}){
     form_versions:[{id:'submitted-version',version:2,schema_json:{sections:[]}}],
     form_submissions:opts.missing?null:{participant_id:id,status:opts.formStatus??'SUBMITTED',form_version_id:'submitted-version',payload:{}},
   };
-  const db={auth:{async getSession(){return {data:{session:{user:{id:'staff-fixture'}}}}},
+  const db={auth:{async getSession(){return {data:{session:{user:{id:'staff-fixture'},access_token:'fixture-token'}}}},
+    onAuthStateChange(){},async getUser(){return {data:{user:{id:'staff-fixture'}}}},
     mfa:{async getAuthenticatorAssuranceLevel(){return {data:{currentLevel:opts.aal??'aal2'}}}}},
     from(table){
       tableReads.push(table);

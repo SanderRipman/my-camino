@@ -91,20 +91,33 @@ async function enrolled(user){
 
 const html='<!doctype html><html lang="nb"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'+
  '<title>AidMe testportal</title><link rel="stylesheet" href="./styles.css"><main id="appView"><form id="loginForm"><input id="email" type="email"><p id="authMessage"></p></form><section id="view-security"></section></main>'+
- '<script src="./sdk.js"></script><script src="./bootstrap.js"></script><script src="./app-ux.js"></script><script src="./app-auth-return.js"></script></html>';
+ '<script src="./sdk.js"></script><script src="./bootstrap.js"></script></html>';
 const bootstrap='const SUPABASE_URL='+JSON.stringify(api)+';const SUPABASE_PUBLISHABLE_KEY='+JSON.stringify(anon)+';'+
  'const client=supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);window.fixtureClient=client;'+
  'let drawChart=()=>{},openTask=()=>{},renderAll=()=>{},verifyExistingFactor=async()=>{},verifyEnrollment=async()=>{},show=()=>{};let isStaff=()=>false;';
 const source=filename=>new URL('../../../portal/'+filename,import.meta.url);
 const assets={'/portal/sdk.js':new URL('./node_modules/@supabase/supabase-js/dist/umd/supabase.js',import.meta.url)};
-for(const name of ['app-ux.js','app-auth-return.js','styles.css','ux.css'])assets['/portal/'+name]=source(name);
+for(const name of ['app-ux.js','app-auth-return.js','styles.css','ux.css','form-review.css','via-submitted-readonly.js'])assets['/portal/'+name]=source(name);
 const site=createServer(async(req,res)=>{
   const path=new URL(req.url,portal).pathname;
   const reply=(type,data)=>res.writeHead(200,{'content-type':type,'cache-control':'no-store'}).end(data);
   try{
     if(path==='/portal/')return reply('text/html; charset=utf-8',html);
-    if(path==='/portal/bootstrap.js')return reply('text/javascript; charset=utf-8',bootstrap);
+    if(path==='/portal/bootstrap.js'){
+      const modules=await Promise.all(['app-ux.js','app-auth-return.js'].map(name=>readFile(source(name),'utf8')));
+      return reply('text/javascript; charset=utf-8',[bootstrap,...modules].join('\n'));
+    }
     if(path==='/portal/form-runner.html')return reply('text/html; charset=utf-8','<!doctype html><title>Synthetic target</title><h1>Skjema testmål</h1>');
+    if(path==='/portal/via-submitted-readonly.html'){
+      const page=await readFile(source('via-submitted-readonly.html'),'utf8');
+      return reply('text/html; charset=utf-8',page.replace('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2','./sdk.js'));
+    }
+    if(path==='/portal/via-submitted-readonly.js'){
+      const src=await readFile(assets[path],'utf8');
+      const localSrc=src.replace(/const SUPABASE_URL='[^']+';/,'const SUPABASE_URL='+JSON.stringify(api)+';')
+        .replace(/const SUPABASE_PUBLISHABLE_KEY='[^']+';/,'const SUPABASE_PUBLISHABLE_KEY='+JSON.stringify(anon)+';');
+      return reply('text/javascript; charset=utf-8',localSrc);
+    }
     if(Object.hasOwn(assets,path))return reply(path.endsWith('.css')?'text/css':'text/javascript',await readFile(assets[path]));
     res.writeHead(404).end();
   }catch{res.writeHead(500).end();}
@@ -228,6 +241,108 @@ await test('real Chrome SDK: AAL1 staff denied for no-factor recovery, OTP works
       {access_token:otherCurrent.access_token,refresh_token:otherCurrent.refresh_token});
     await otpPage.waitForFunction(key=>sessionStorage.getItem(key)===null,authKey);
     assert.equal(await otpPage.evaluate(()=>location.pathname),'/portal/');
+  }finally{await browser.close();}
+});
+
+
+async function useBrowserSession(page,session){
+  await page.goto(portal+'/portal/');
+  const result=await page.evaluate(async current=>!(await fixtureClient.auth.setSession(current)).error,
+    {access_token:session.access_token,refresh_token:session.refresh_token});
+  assert.equal(result,true);
+}
+async function stepUp(user,secret){
+  const s=await login(user);
+  const info=response(await request('/auth/v1/user',{token:s.access_token}));
+  const path='/auth/v1/factors/'+info.factors.find(f=>f.factor_type==='totp').id;
+  const c=response(await request(path+'/challenge',{token:s.access_token,body:{}}));
+  return response(await request(path+'/verify',{token:s.access_token,body:{challenge_id:c.id,code:totp(secret)}}));
+}
+await test('real browser SDK: scoped VÍA and clinical accounts see the same SUBMITTED v2, warm and task-origin returns',async()=>{
+  const participant=await newUser('via-participant');
+  const via=await newUser('via-staff'),fag=await newUser('via-clinical'),other=await newUser('via-expired');
+  const viaSecret=await enrolled(via),fagSecret=await enrolled(fag),otherSecret=await enrolled(other);
+  const org=randomUUID(),pid=randomUUID(),draft=randomUUID(),form=randomUUID(),version=randomUUID();
+  const expected='Syntetisk kontrollpunkt';
+  const put=async(table,body)=>response(await request('/rest/v1/'+table,{key:service,body}),201);
+  await put('participants',[{id:pid,user_id:participant.id,organization_id:org,code_name:'Øvelse VÍA'},
+    {id:draft,user_id:randomUUID(),organization_id:org,code_name:'Øvelse kladd'}]);
+  await put('role_grants',[
+    {user_id:via.id,role_code:'via_owner',organization_id:org,participant_id:pid,valid_until:null},
+    {user_id:via.id,role_code:'via_owner',organization_id:org,participant_id:draft,valid_until:null},
+    {user_id:fag.id,role_code:'clinical_professional',organization_id:org,participant_id:pid,valid_until:null},
+    {user_id:other.id,role_code:'via_owner',organization_id:org,participant_id:pid,valid_until:'2000-01-01T00:00:00Z'}
+  ]);
+  await put('form_definitions',{id:form,key:'via_roadmap',title_no:'VÍA-veikart'});
+  await put('form_versions',{id:version,form_definition_id:form,version:2,schema_json:{sections:[{title:'Neste steg',fields:[{key:'next',label:'Hensikt'}]}]}});
+  await put('form_submissions',[{id:randomUUID(),participant_id:pid,form_version_id:version,status:'SUBMITTED',submitted_at:new Date().toISOString(),payload:{next:expected}},
+    {id:randomUUID(),participant_id:draft,form_version_id:version,status:'DRAFT',submitted_at:null,payload:{next:'Syntetisk kladd'}}]);
+  const view=(id,extra='returnView=participants')=>portal+'/portal/via-submitted-readonly.html?key=via_roadmap&latest=1&participant='+id+'&'+extra;
+  const ready=page=>page.locator('#viaStatus[data-state="ready"]').waitFor({timeout:12000});
+  const denied=page=>page.locator('#viaStatus[data-state="error"]').waitFor({timeout:16000});
+  const browser=await chromium.launch();
+  try{
+    const a=await browser.newPage({viewport:{width:320,height:568}});
+    await useBrowserSession(a,await stepUp(via,viaSecret));
+    await a.goto(view(pid));await ready(a);
+    assert.equal(await a.locator('#viaReview').getByText(expected).count(),1);
+    assert.match(await a.locator('#viaReview').innerText(),/mal v2/);
+    assert.equal(await a.locator('#viaBackBottom').getAttribute('href'),'./?returnParticipant='+pid);
+    const task=randomUUID();
+    await a.goto(view(pid,'returnTask='+task+'&returnView=tasks'));await ready(a);
+    assert.equal(await a.locator('#viaBackTop').getAttribute('href'),'./?returnTask='+task+'&returnView=tasks');
+    await a.reload();await ready(a);
+    assert.equal(await a.locator('#viaReview').getByText(expected).count(),1);
+    assert.ok(await a.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    assert.equal(await a.locator('#viaReview input, #viaReview textarea, #viaReview button').count(),0);
+    await a.goto(view(draft));await denied(a);
+    assert.equal(await a.locator('#viaReview').isVisible(),false);
+    const clinical=await browser.newPage();
+    await useBrowserSession(clinical,await stepUp(fag,fagSecret));
+    await clinical.goto(view(pid));await ready(clinical);
+    assert.equal(await clinical.locator('#viaReview').getByText(expected).count(),1);
+    await clinical.goto(view(draft));await denied(clinical);
+    const expired=await browser.newPage();
+    await useBrowserSession(expired,await stepUp(other,otherSecret));
+    await expired.goto(view(pid));await denied(expired);
+    const aal1=await browser.newPage();
+    await useBrowserSession(aal1,await login(via));
+    await aal1.goto(view(pid));await denied(aal1);
+    assert.match(await aal1.locator('#viaStatus').innerText(),/AAL2/);
+  }finally{await browser.close();}
+});
+
+
+await test('real SDK: account changes while the verified AAL2 return awaits Auth',async()=>{
+  const staff=await newUser('aal2-return'),other=await newUser('aal1-return');
+  const factor=await enrolled(staff);
+  const strong=await stepUp(staff,factor),weak=await login(other);
+  const browser=await chromium.launch();
+  try{
+    const page=await browser.newPage();
+    await useBrowserSession(page,strong);
+    let release,seen,captured=false;
+    const gate=new Promise(resolve=>{release=resolve;});
+    const entered=new Promise(resolve=>{seen=resolve;});
+    await page.route(api+'/auth/v1/user',async route=>{
+      if(!captured&&route.request().method()==='GET'){
+        captured=true;seen();await gate;
+      }
+      await route.continue();
+    });
+    await page.evaluate(key=>{
+      sessionStorage.setItem(key,JSON.stringify({target:'/portal/form-runner.html?key=fixture',createdAt:Date.now()}));
+      renderAll();
+    },authKey);
+    try{
+      await Promise.race([entered,delay(8000).then(()=>{throw Error('Expected the real Auth verification request');})]);
+      const switched=await page.evaluate(async session=>!(await fixtureClient.auth.setSession(session)).error,
+        {access_token:weak.access_token,refresh_token:weak.refresh_token});
+      assert.equal(switched,true);
+    }finally{release();}
+    await page.waitForFunction(async id=>(await fixtureClient.auth.getUser()).data.user?.id===id,other.id);
+    assert.equal(await page.evaluate(()=>location.pathname),'/portal/');
+    assert.equal(await page.getByRole('heading',{name:'Skjema testmål'}).count(),0);
   }finally{await browser.close();}
 });
 

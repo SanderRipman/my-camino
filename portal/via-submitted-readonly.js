@@ -31,6 +31,7 @@ function setStatus(message,state='error'){
 function deny(reason,securityRequired=false){
   if(expired)return;
   review.hidden=true;
+  review.replaceChildren();
   setStatus(reason,'error');
   if(securityRequired){
     const link=document.createElement('a');
@@ -132,25 +133,40 @@ async function start(){
     deny('Innloggingsbiblioteket ble ikke lastet. Gå tilbake til oppgaven og prøv igjen.');
     return;
   }
-  const db=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
+  const authClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
   try{
-    const session=await withTimeout(db.auth.getSession(),6500);
-    if(!session?.data?.session?.user?.id){
+    const opened=await withTimeout(authClient.auth.getSession());
+    const session=opened?.data?.session,token=session?.access_token;
+    if(opened?.error||!session?.user?.id||!token){
       deny('Innloggingen er ikke lenger aktiv. Logg inn på portalen igjen, og åpne oppgaven på nytt.');
       return;
     }
-    const aal=await withTimeout(db.auth.mfa.getAuthenticatorAssuranceLevel(),6500);
-    if(aal?.data?.currentLevel!=='aal2'){
+    let changed=false;
+    authClient.auth.onAuthStateChange((event,current)=>{
+      if(event==='SIGNED_OUT'||(current&&current.access_token!==token)){
+        changed=true;
+        deny('Innloggingen er endret. Åpne det innsendte veikartet på nytt fra riktig konto.');
+      }
+    });
+    const verified=await withTimeout(authClient.auth.getUser(token));
+    if(verified?.error||verified?.data?.user?.id!==session.user.id||changed){
+      deny('Innloggingen kunne ikke bekreftes for denne visningen.');return;
+    }
+    const aal=await withTimeout(authClient.auth.mfa.getAuthenticatorAssuranceLevel(token));
+    if(aal?.error||aal?.data?.currentLevel!=='aal2'){
       deny('Sensitive VÍA-veikart krever bekreftet AAL2 for denne innloggingen.',true);
       return;
     }
+    const db=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY,{
+      accessToken:async()=>token
+    });
     const person=await query(()=>db.from('participants')
       .select('id,organization_id,code_name,active')
       .eq('id',participantId).eq('active',true).maybeSingle());
     if(!person){deny('Deltakeren kan ikke åpnes med denne kontoens rettigheter.');return;}
     const grants=await query(()=>db.from('role_grants')
       .select('organization_id,role_code,participant_id,pilot_id,valid_from,valid_until,revoked_at')
-      .eq('user_id',session.data.session.user.id));
+      .eq('user_id',session.user.id));
     // Pilot-only staff grants need an actual, RLS-visible active membership.
     const candidates=(grants||[]).filter(g=>g.pilot_id&&g.organization_id===person.organization_id);
     let pilotIds=[];
@@ -181,6 +197,10 @@ async function start(){
     }
     const version=versions.find(v=>v.id===submission.form_version_id);
     if(!version){deny('Den innsendte skjemaversjonen kunne ikke verifiseres.');return;}
+    const latest=await withTimeout(authClient.auth.getSession());
+    if(changed||latest?.error||latest?.data?.session?.access_token!==token){
+      deny('Innloggingen er endret. Åpne det innsendte veikartet på nytt fra riktig konto.');return;
+    }
     render(person,definition,version,submission);
   }catch(error){
     if(error?.message==='FORBIDDEN'){deny('Innsendt veikart er ikke tilgjengelig med denne kontoens tilgang. Ingen data er endret.');return}
