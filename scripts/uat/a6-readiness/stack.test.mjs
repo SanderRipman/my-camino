@@ -273,6 +273,45 @@ test('Concurrent grant revocation wins before an already-started status request'
   assert.equal((await rest('/role_grants?id=eq.'+grantId,privileged('PATCH',{revoked_at:null}))).status,204);
 });
 
+test('A7: VÍA transfer requires separately authorized recipient, remains atomic, and grants no clinical access',async t=>{
+  const p='10000000-0000-4000-8000-000000000001',org='20000000-0000-4000-8000-000000000001';
+  const admin='30000000-0000-4000-8000-000000000031';
+  const target='30000000-0000-4000-8000-000000000032';
+  const row=revisionKey(31);
+  t.after(()=>sql("DELETE FROM public.tasks WHERE id='"+row+"'; DELETE FROM public.role_grants WHERE id IN ('"+admin+"','"+target+"');"));
+  sql(`
+    INSERT INTO public.role_permissions VALUES ('via_owner','edit_via');
+    INSERT INTO public.staff_profiles VALUES (:'other','${org}',true);
+    INSERT INTO public.role_grants(id,organization_id,user_id,role_code,participant_id,valid_from) VALUES
+      ('${admin}','${org}',:'other','system_admin',NULL,clock_timestamp()),
+      ('${target}','${org}',:'worker','via_owner','${p}',clock_timestamp());
+    INSERT INTO public.tasks(id,organization_id,participant_id,title,assignee_user_id,audience,task_type,workflow_key)
+      VALUES ('${row}','${org}','${p}','Synthetic VÍA review',NULL,'STAFF','VIA','via_go_review');
+    CREATE FUNCTION public.a7_fixture_fail_transfer() RETURNS trigger LANGUAGE plpgsql AS $proof$
+    BEGIN
+      IF NEW.metadata->>'reason'='Synthetic audit fault' THEN RAISE EXCEPTION 'Synthetic audit failure';END IF;
+      RETURN NEW;
+    END $proof$;
+    CREATE TRIGGER a7_fixture_transfer_audit BEFORE INSERT ON public.workflow_events
+      FOR EACH ROW EXECUTE FUNCTION public.a7_fixture_fail_transfer();
+  `,['-v','other='+actors.other,'-v','worker='+actors.worker]);
+  const elevatedAdmin=(await enroll(await signIn('other'))).session;
+  const before=(await getTask(31)).updated_at;
+  const payload={action:'REASSIGN_VIA_REVIEW',taskId:row,expected:before,targetUserId:actors.worker,reason:'Synthetic authorized review'};
+  assert.equal((await context(elevatedAdmin,31)).status,403);
+  assert.equal((await edge(outsider,payload)).status,403);
+  assert.equal((await edge(elevatedAdmin,{...payload,targetUserId:actors.outsider})).status,403);
+  assert.equal((await edge(elevatedAdmin,{...payload,reason:'Synthetic audit fault'})).status,503);
+  assert.equal((await getTask(31)).updated_at,before);
+  const moved=checked(await edge(elevatedAdmin,payload));
+  assert.equal(moved.task.assignee_user_id,actors.worker);
+  assert.equal((await context(elevatedAdmin,31)).status,403);
+  assert.equal((await context(workerAal2,31)).status,200);
+  assert.equal((await edge(elevatedAdmin,payload)).status,409);
+  const events=checked(await rest('/workflow_events?source_id=eq.'+row+'&select=id,event_type',{key:service}));
+  assert.deepEqual(events.map(x=>x.event_type),['VIA_REVIEW_REASSIGNED']);
+});
+
 test('expiry, profile deactivation and revoke apply to the same still-authenticated session',async()=>{
   const use=async(patch,path='/role_grants?id=eq.'+grantId)=>assert.equal((await rest(path,privileged('PATCH',patch))).status,204);
   await use({valid_until:new Date(Date.now()-1000).toISOString()});

@@ -33,7 +33,7 @@ Deno.serve(async req => {
       return reply(403,{error:'FORBIDDEN'});
     }
     const input=await req.json().catch(()=>null);
-    if (!input || !uuid.test(input.taskId??'') || !['CONTEXT','STATUS'].includes(input.action)) {
+    if (!input || !uuid.test(input.taskId??'') || !['CONTEXT','STATUS','REASSIGN_VIA_REVIEW'].includes(input.action)) {
       return reply(400,{error:'INVALID_REQUEST'});
     }
     if (input.action==='STATUS' && (
@@ -41,9 +41,15 @@ Deno.serve(async req => {
       !['IN_PROGRESS','WAITING','DONE'].includes(input.status)||typeof (input.note??'')!=='string'||
       (input.note?.length??0)>800
     )) return reply(400,{error:'INVALID_REQUEST'});
-    const call=await fetch(new URL('/rest/v1/rpc/a6_task_command',endpoint),{
+    const transfer=input.action==='REASSIGN_VIA_REVIEW';
+    if(transfer&&(typeof input.expected!=='string'||!Number.isFinite(Date.parse(input.expected))||
+      !uuid.test(input.targetUserId??'')||typeof input.reason!=='string'||input.reason.trim().length<12||input.reason.length>200)){
+      return reply(400,{error:'INVALID_TRANSFER'});
+    }
+    const rpc=transfer?'a7_transfer_via_review':'a6_task_command';
+    const call=await fetch(new URL('/rest/v1/rpc/'+rpc,endpoint),{
       method:'POST',headers:{...headers,apikey:service,authorization:'Bearer '+service},
-      body:JSON.stringify({
+      body:JSON.stringify(transfer?{p_actor:user.id,p_aal:claims.aal,p_task:input.taskId,p_expected:input.expected,p_target:input.targetUserId,p_reason:input.reason}:{
         p_actor:user.id,p_aal:claims.aal,p_task:input.taskId,p_action:input.action,
         p_expected:input.action==='STATUS'?input.expected:null,
         p_status:input.action==='STATUS'?input.status:null,
@@ -56,6 +62,8 @@ Deno.serve(async req => {
     switch (result?.error) {
       case 'FORBIDDEN': return reply(403,{error:'FORBIDDEN'});
       case 'STALE_TASK': return reply(409,{error:'STALE_TASK'});
+      case 'INVALID_TRANSFER': return reply(400,{error:'INVALID_TRANSFER'});
+      case 'TARGET_OUT_OF_SCOPE': return reply(403,{error:'FORBIDDEN'});
       case 'INVALID_TRANSITION': return reply(409,{error:'INVALID_TRANSITION'});
       case 'DECISION_NOTE_REQUIRED': return reply(422,{error:'DECISION_NOTE_REQUIRED'});
       case 'INVALID_NOTE': return reply(400,{error:'INVALID_NOTE'});
