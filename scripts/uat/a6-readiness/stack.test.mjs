@@ -194,7 +194,7 @@ test('Pilot scope and current server attestation are required for the same grant
   assert.equal((await context(workerAal2,8)).status,403);
 });
 
-test('A7: membership and active pilot are required for broad and participant-only critical grants on SELECT, CONTEXT and STATUS',async()=>{
+test('A7: membership and active pilot are required for broad and participant-only critical grants on SELECT, CONTEXT and STATUS',async t=>{
   const org='20000000-0000-4000-8000-000000000001';
   const participant='10000000-0000-4000-8000-000000000001';
   const pilot='60000000-0000-4000-8000-000000000001';
@@ -210,9 +210,13 @@ test('A7: membership and active pilot are required for broad and participant-onl
     VALUES ('40000000-0000-4000-8000-000000000021','${org}','${participant}','${otherPilot}','A7 fixture',:'worker','STAFF','SER','ser_test_critical'),
            ('40000000-0000-4000-8000-000000000022','${org}','${participant}',NULL,'A7 missing pilot',:'worker','STAFF','SER','ser_test_critical');
   `,['-v','worker='+actors.worker]);
+  t.after(()=>{
+    sql("DELETE FROM public.tasks WHERE id IN ('"+revisionKey(21)+"','"+revisionKey(22)+"'); "+
+      "DELETE FROM public.role_grants WHERE id IN ('30000000-0000-4000-8000-000000000021','30000000-0000-4000-8000-000000000022');");
+  });
   const revision=(await getTask(21)).updated_at;
   async function check(id,allowed,applyStatus=false){
-    const row=await rest('/tasks?select=id&id=eq.'+revisionKey(id),{token:workerAal2});
+    const row=await rest('/tasks?select=id&id=eq.'+revisionKey(id),{token:workerAal2.access_token});
     assert.equal(row.status,200);
     assert.equal(row.data.length,allowed?1:0);
     assert.equal((await context(workerAal2,id)).status,allowed?200:403);
