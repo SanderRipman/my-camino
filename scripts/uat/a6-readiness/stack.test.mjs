@@ -1,0 +1,298 @@
+import assert from 'node:assert/strict';
+import {createHmac, randomBytes} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const origin='http://127.0.0.1:54321';
+const mailpit='http://127.0.0.1:54324';
+if(process.env.A6_DISPOSABLE!=='1')throw Error('Run only through the A6 disposable workflow');
+const status=JSON.parse(execFileSync('supabase',['status','-o','json'],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
+assert.ok(status.API_URL==='http://127.0.0.1:54321'||status.API_URL==='http://localhost:54321','Disposable API required');
+const anon=status.ANON_KEY,service=status.SERVICE_ROLE_KEY;
+assert.ok(anon&&service,'Disposable JWT keys required');
+const initial='Fixture!'+randomBytes(12).toString('hex');
+const updated='Changed!'+randomBytes(12).toString('hex');
+const revisionKey=id=>'40000000-0000-4000-8000-00000000000'+id;
+const grantId='30000000-0000-4000-8000-000000000001';
+const email=key=>key+'@example.test';
+const retries=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+
+async function api(path,{method='GET',body,token,key=anon}={}){
+  assert.ok(path.startsWith('/')&&!path.startsWith('//'));
+  const res=await fetch(origin+path,{
+    method,redirect:'manual',signal:AbortSignal.timeout(15000),
+    headers:{apikey:key,authorization:'Bearer '+(token??key),'content-type':'application/json'},
+    body:body===undefined?undefined:JSON.stringify(body),
+  });
+  const raw=await res.text();
+  let data=null;try{data=raw?JSON.parse(raw):null}catch{}
+  return {status:res.status,data,location:res.headers.get('location')};
+}
+function checked(result,status=200){
+  assert.equal(result.status,status,'Request completed with expected HTTP status (no response body logged)');
+  return result.data;
+}
+const auth=(path,opts)=>api('/auth/v1'+path,opts);
+const rest=(path,opts)=>api('/rest/v1'+path,opts);
+const privileged=(method,body)=>({method,body,key:service});
+function sql(input,args=[]){
+  execFileSync('docker',['exec','-i','supabase_db_a6_readiness','psql','-U','postgres','-d','postgres','-X','-v','ON_ERROR_STOP=1',...args],
+    {input,stdio:['pipe','ignore','inherit']});
+}
+function tokenInfo(token){
+  const x=JSON.parse(Buffer.from(token.split('.')[1],'base64url'));
+  return {aal:x.aal,id:x.session_id};
+}
+function totp(secret){
+  const alpha='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const chars=secret.toUpperCase().replace(/=+$/,'');
+  let acc=0,bits=0;const bytes=[];
+  for(const c of chars){
+    const v=alpha.indexOf(c);if(v<0)throw Error('Invalid fixture factor');
+    acc=(acc<<5)|v;bits+=5;if(bits>=8){bits-=8;bytes.push((acc>>bits)&255)}
+  }
+  const count=Buffer.alloc(8);
+  count.writeBigUInt64BE(BigInt(Math.floor(Date.now()/30000)));
+  const mac=createHmac('sha1',Buffer.from(bytes)).update(count).digest();
+  return String((mac.readUInt32BE(mac[mac.length-1]&15)&0x7fffffff)%1000000).padStart(6,'0');
+}
+async function signIn(key,password=initial){
+  return checked(await auth('/token?grant_type=password',{method:'POST',body:{email:email(key),password}}));
+}
+async function challenge(s,id){
+  return checked(await auth('/factors/'+id+'/challenge',{method:'POST',token:s.access_token,body:{}}));
+}
+async function verify(s,id,c,code){
+  return auth('/factors/'+id+'/verify',{method:'POST',token:s.access_token,body:{challenge_id:c,code}});
+}
+async function enroll(s){
+  const f=checked(await auth('/factors',{method:'POST',token:s.access_token,body:{factor_type:'totp',friendly_name:'Fixture'}}),200);
+  const c=await challenge(s,f.id);
+  const verified=checked(await verify(s,f.id,c.id,totp(f.totp.secret)));
+  assert.equal(tokenInfo(verified.access_token).aal,'aal2');
+  return {factor:f.id,secret:f.totp.secret,session:verified};
+}
+async function stepUp(s,f){
+  const c=await challenge(s,f.factor);
+  const response=checked(await verify(s,f.factor,c.id,totp(f.secret)));
+  assert.equal(tokenInfo(response.access_token).id,tokenInfo(s.access_token).id);
+  return response;
+}
+const edge=(s,input)=>api('/functions/v1/a6-task',{method:'POST',body:input,token:s.access_token});
+const context=(s,id)=>edge(s,{action:'CONTEXT',taskId:revisionKey(id)});
+const getTask=async id=>checked(await rest('/tasks?id=eq.'+revisionKey(id)+'&select=status,updated_at',{key:service}))[0];
+
+let actors,workerAal1,workerAal2,traveler,outsider,workerFactor;
+test('initialize isolated Auth principals, verify actual TOTP, and seed only synthetic rows',async()=>{
+  actors={};
+  for(const key of ['worker','outsider','traveler','other']){
+    const r=await auth('/admin/users',privileged('POST',{email:email(key),password:initial,email_confirm:true}));
+    assert.ok([200,201].includes(r.status),'Fixture account creation');
+    actors[key]=r.data.id;
+    assert.match(actors[key],/^[0-9a-f-]{36}$/i);
+  }
+  workerAal1=await signIn('worker');
+  assert.equal(tokenInfo(workerAal1.access_token).aal,'aal1');
+  workerFactor=await enroll(workerAal1);workerAal2=workerFactor.session;
+  outsider=(await enroll(await signIn('outsider'))).session;
+  traveler=await signIn('traveler');
+  sql(readFileSync(new URL('./seed.sql',import.meta.url),'utf8'),Object.entries(actors).flatMap(([k,v])=>['-v',k+'='+v]));
+  for(let i=0;i<15;i++){
+    try{const res=await api('/functions/v1/a6-task');if(res.status===405)return}catch{}
+    await retries(1000);
+  }
+  throw Error('Disposable Edge handler did not become ready');
+});
+
+test('authenticated RLS, exact tenant and separate participant/BOTH projection',async()=>{
+  const data=async s=>checked(await rest('/tasks?select=id',{token:s.access_token})).map(x=>x.id).sort();
+  assert.deepEqual(await data(workerAal1),[]);
+  assert.deepEqual(await data(workerAal2),[1,2,4,6].map(revisionKey));
+  assert.deepEqual(await data(outsider),[revisionKey(5)]);
+  assert.deepEqual(await data(traveler),[]);
+  const projected=checked(await rest('/rpc/a6_my_tasks',{method:'POST',body:{},token:traveler.access_token}));
+  assert.deepEqual(projected.map(x=>x.task_id).sort(),[3,4].map(revisionKey));
+  assert.deepEqual(Object.keys(projected[0]).sort(),['due_at','label','state','task_id']);
+  const other=await signIn('other');
+  assert.deepEqual(checked(await rest('/rpc/a6_my_tasks',{method:'POST',body:{},token:other.access_token})),[]);
+});
+
+test('public table writes and direct privileged RPC fail for authenticated callers',async()=>{
+  const token=workerAal2.access_token;
+  for(const [path,method,body] of [
+    ['/tasks','POST',{id:revisionKey(8)}],
+    ['/tasks?id=eq.'+revisionKey(1),'PATCH',{status:'DONE'}],
+    ['/workflow_events','POST',{event_type:'NONE'}],
+    ['/rpc/a6_task_command','POST',{p_actor:actors.worker,p_aal:'aal2',p_task:revisionKey(1),p_action:'CONTEXT'}],
+  ]){
+    const result=await rest(path,{method,body,token});
+    assert.ok([401,403,404].includes(result.status),'Access is denied outside the authorized command');
+  }
+  assert.equal((await getTask(1)).status,'OPEN');
+});
+
+test('Edge checks assurance, grants, queue versus assignment, tenant, and minimal context',async()=>{
+  const ok=checked(await context(workerAal2,1));
+  assert.deepEqual(Object.keys(ok.task).sort(),['id','severity','status','title','updated_at']);
+  for(const [actor,id] of [[workerAal1,1],[workerAal2,2],[workerAal2,5],[workerAal2,7],[outsider,1],[traveler,3]]){
+    const res=await context(actor,id);
+    assert.equal(res.status,403);
+    assert.deepEqual(res.data,{error:'FORBIDDEN'});
+  }
+});
+
+test('real parallel requests commit exactly one status and decision audit; audit failure rolls back',async()=>{
+  const t=await getTask(1);
+  const update=(n,note,target=t)=>edge(workerAal2,{action:'STATUS',taskId:revisionKey(n),expected:target.updated_at,status:'DONE',note});
+  assert.equal((await update(1,'')).status,422);
+  const [a,b]=await Promise.all([update(1,'Synthetic decision'),update(1,'Synthetic decision')]);
+  assert.deepEqual([a.status,b.status].sort(),[200,409]);
+  const events=checked(await rest('/workflow_events?source_id=eq.'+revisionKey(1)+'&select=event_type,metadata',{key:service}));
+  assert.equal(events.length,1);
+  assert.equal(events[0].metadata.decision_note,'Synthetic decision');
+  const original=await getTask(6);
+  assert.equal((await update(6,'Synthetic audit rollback',original)).status,503);
+  assert.deepEqual(await getTask(6),original);
+  assert.deepEqual(checked(await rest('/workflow_events?source_id=eq.'+revisionKey(6)+'&select=id',{key:service})),[]);
+});
+
+test('expiry, profile deactivation and revoke apply to the same still-authenticated session',async()=>{
+  const use=async(patch,path='/role_grants?id=eq.'+grantId)=>assert.equal((await rest(path,privileged('PATCH',patch))).status,204);
+  await use({valid_until:new Date(Date.now()-1000).toISOString()});
+  assert.equal((await context(workerAal2,1)).status,403);
+  await use({valid_until:null});
+  await use({active:false},'/staff_profiles?user_id=eq.'+actors.worker);
+  assert.equal((await context(workerAal2,1)).status,403);
+  await use({active:true},'/staff_profiles?user_id=eq.'+actors.worker);
+  assert.equal((await context(workerAal2,1)).status,200);
+  await use({revoked_at:new Date().toISOString()});
+  assert.equal((await context(workerAal2,1)).status,403);
+  assert.deepEqual(checked(await rest('/tasks?select=id',{token:workerAal2.access_token})),[]);
+});
+
+async function emailToken(key,type){
+  const sent=await auth('/'+(type==='recovery'?'recover':'otp')+'?redirect_to='+encodeURIComponent(origin+'/portal/'),
+    {method:'POST',body:{email:email(key),...(type==='recovery'?{}:{create_user:false})}});
+  checked(sent);
+  let link=null;
+  for(let i=0;i<25&&!link;i++){
+    const inbox=await fetch(mailpit+'/api/v1/messages',{signal:AbortSignal.timeout(5000)}).then(x=>x.json());
+    const entry=inbox.messages?.find(x=>x.To?.some(t=>t.Address===email(key)) &&
+      (type==='recovery'?/reset|recovery/i.test(x.Subject):/login|log in|magic/i.test(x.Subject)));
+    if(entry){
+      const message=await fetch(mailpit+'/api/v1/message/'+entry.ID,{signal:AbortSignal.timeout(5000)}).then(x=>x.json());
+      const urls=(message.Text+'\n'+message.HTML).replaceAll('&amp;','&').match(/https?:\/\/[^\s<"']+/g)??[];
+      for(const raw of urls){
+        try{
+          const u=new URL(raw);if(['localhost','127.0.0.1'].includes(u.hostname)&&u.port==='54321'&&
+            u.pathname==='/auth/v1/verify'&&u.searchParams.get('type')===type){
+            link=origin+u.pathname+u.search;break;
+          }
+        }catch{}
+      }
+    }
+    if(!link)await retries(500);
+  }
+  assert.ok(link,'Expected local test email without displaying its contents');
+  const verifyUrl=new URL(link);
+  const verification=await api(verifyUrl.pathname+verifyUrl.search);
+  assert.ok([302,303].includes(verification.status),'Auth link redirects');
+  const returned=new URL(verification.location);
+  assert.equal(returned.origin,origin);
+  assert.equal(returned.pathname,'/portal/');
+  const parts=new URLSearchParams(returned.hash.slice(1));
+  const access_token=parts.get('access_token');
+  assert.ok(access_token,'Expected local Auth bearer after valid link');
+  const user=checked(await auth('/user',{token:access_token}));
+  return {session:{user,access_token},verifyPath:verifyUrl.pathname+verifyUrl.search};
+}
+
+class Element {
+  nodes=new Map();events=new Map();value='';style={};dataset={};open=false;isConnected=true;
+  querySelector(k){if(!this.nodes.has(k))this.nodes.set(k,new Element());return this.nodes.get(k)}
+  addEventListener(k,fn){this.events.set(k,fn)}
+  setAttribute(){} focus(){} appendChild(){} showModal(){this.open=true} close(){this.open=false}
+  fire(k){return this.events.get(k)?.({preventDefault(){}})}
+}
+async function recoveryUi(initialSession,factor) {
+  let shared=initialSession;
+  const src=readFileSync(new URL('../../../portal/app-ux.js',import.meta.url),'utf8');
+  const start=src.indexOf('let recoveryDialogInstance=null;'), end=src.indexOf('function installRecoveryControls',start);
+  assert.ok(start>=0&&end>start);
+  const authenticated={
+    onAuthStateChange(){},
+    async getSession(){return {data:{session:shared},error:null}},
+    async getUser(token){
+      const res=await auth('/user',{token});
+      return {data:{user:res.data},error:res.status===200?null:{status:res.status}};
+    },
+    mfa:{
+      async listFactors(){
+        const row=checked(await auth('/user',{token:shared.access_token}));
+        return {data:{totp:row.factors?.filter(f=>f.factor_type==='totp')??[]},error:null};
+      },
+      async challenge({factorId}){return {data:await challenge(shared,factorId),error:null}},
+      async verify({factorId,challengeId,code}){
+        const res=await verify(shared,factorId,challengeId,code);
+        if(res.status!==200)return {data:null,error:{status:res.status}};
+        shared=res.data;return {data:res.data,error:null};
+      }
+    },
+  };
+  const location={replace(path){location.returnTo=path}};
+  const ctx=vm.createContext({URL,atob,setTimeout,clearTimeout,fetch,document:{body:new Element(),createElement:()=>new Element()},
+    location,SUPABASE_URL:origin,SUPABASE_PUBLISHABLE_KEY:anon,client:{auth:authenticated}});
+  const dialog=vm.runInContext(src.slice(start,end)+'\nensureRecoveryDialog()',ctx);
+  await dialog.beginRecovery(initialSession);
+  assert.equal(dialog.dataset.recoveryState,'mfa');
+  if(!factor){
+    dialog.querySelector('#recoveryMfaCode').value='000000';
+    await dialog.querySelector('#recoveryMfaForm').fire('submit');
+    assert.equal(dialog.dataset.recoveryState,'blocked');
+    return null;
+  }
+  dialog.querySelector('#recoveryMfaCode').value=totp(factor.secret);
+  await dialog.querySelector('#recoveryMfaForm').fire('submit');
+  assert.equal(dialog.dataset.recoveryState,'idle');
+  assert.equal(tokenInfo(shared.access_token).aal,'aal2');
+  dialog.querySelector('#recoveryPassword').value=updated;
+  dialog.querySelector('#recoveryPassword2').value=updated;
+  await dialog.querySelector('#passwordRecoveryForm').fire('submit');
+  assert.equal(dialog.dataset.recoveryState,'success');
+  assert.equal(location.returnTo,undefined);
+  await dialog.querySelector('#recoveryContinue').fire('click');
+  assert.equal(location.returnTo,'/portal/');
+  return shared;
+}
+
+test('local SMTP recovery, real existing TOTP, bearer password update, explicit return and verified login',async()=>{
+  const {session:recover,verifyPath}=await emailToken('worker','recovery');
+  assert.equal(recover.user.id,actors.worker);
+  assert.equal(tokenInfo(recover.access_token).aal,'aal1');
+  const wrong=await challenge(recover,workerFactor.factor);
+  const invalid=await verify(recover,workerFactor.factor,wrong.id,'invalid');
+  assert.ok([400,422].includes(invalid.status),'Malformed code refused');
+  // A verified TOTP interval can only be consumed once. Wait for the next interval before reuse.
+  const currentCode=totp(workerFactor.secret);
+  for(let i=0;i<32&&totp(workerFactor.secret)===currentCode;i++)await retries(1000);
+  await recoveryUi(recover,workerFactor);
+  const login=await signIn('worker',updated);
+  assert.equal(login.user.id,actors.worker);
+  const replay=await api(verifyPath);
+  const dest=replay.location&&new URL(replay.location);
+  assert.ok(replay.status>=400 || (dest && !new URLSearchParams(dest.hash.slice(1)).has('access_token')),'Used recovery link does not create another session');
+});
+
+test('non-enrolled recovery and OTP: upstream behavior is independently observed, candidate remains fail closed',async()=>{
+  const own=await emailToken('traveler','recovery');
+  assert.equal(own.session.user.id,actors.traveler);
+  await recoveryUi(own.session,null);
+  const probe=await auth('/user',{method:'PUT',token:own.session.access_token,body:{password:updated}});
+  assert.ok([200,401,403,422].includes(probe.status),'Local Auth returns a defined result for a permitted non-enrolled test account');
+  if(probe.status===200)assert.equal(probe.data.id,actors.traveler);
+  console.log('Disposable Auth non-enrolled authenticated PUT status:',probe.status);
+  const otp=await emailToken('other','magiclink');
+  assert.equal(otp.session.user.id,actors.other);
+});
