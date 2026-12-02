@@ -44,10 +44,33 @@ function addTaskBridge(id){
 }
 
 function decisionTaskOpen(p){return currentTasks().some(t=>t.participant_id===p?.id&&t.assignee_user_id===session?.user?.id&&['OPEN','IN_PROGRESS','WAITING'].includes(t.status)&&DECISION_TASKS.has(String(t.workflow_key||'')))}
+const participantUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function viaSubmittedFromCard(p){
+  if(!participantUuid.test(p?.id||''))return null;
+  const q=new URLSearchParams({key:'via_roadmap',participant:p.id,latest:'1',returnView:'participants'});
+  return './via-submitted-readonly.html?'+q.toString();
+}
+
+function resumeParticipantCard(){
+  if(!document.querySelector('#appView')||document.querySelector('#appView').classList.contains('hidden'))return;
+  const url=new URL(location.href),id=url.searchParams.get('returnParticipant');
+  if(id===null)return;
+  if(typeof assurance==='undefined'||assurance.currentLevel!=='aal2'||!isStaff())return;
+  url.searchParams.delete('returnParticipant');history.replaceState(null,'',url);
+  const p=participantUuid.test(id)?participantById(id):null;
+  if(!p){show('overview');return}
+  selectedParticipantId=p.id;show('participants');renderParticipants();
+}
+
 function participantActions(p){
   if(!p)return[];const stage=String(p.stage||'').toUpperCase(),viaStaff=role('via_owner')||role('clinical_professional'),out=[];
   if(stage==='INTEREST'&&(role('program_lead')||viaStaff))out.push({key:'interest_referral',label:'Interesse / første avklaring',hint:'Avklar riktig neste steg i samme sak.'});
-  if(['INTEREST','VIA','READY_FOR_GO','NEW_VIA'].includes(stage)&&(own(p)||viaStaff))out.push({key:'via_roadmap',label:stage==='NEW_VIA'?'Nytt VÍA-veikart':'VÍA-veikart',hint:'Retning, ressurser og det som må være på plass.'});
+  if(['VIA','READY_FOR_GO'].includes(stage)&&viaStaff){
+    const href=viaSubmittedFromCard(p);
+    if(href)out.push({href,label:'Se innsendt VÍA-veikart',hint:'Åpner siste innsendte versjon skrivebeskyttet dersom tilgangen er bekreftet.'});
+  }else if(['INTEREST','VIA','READY_FOR_GO','NEW_VIA'].includes(stage)&&(own(p)||viaStaff)){
+    out.push({key:'via_roadmap',label:stage==='NEW_VIA'?'Nytt VÍA-veikart':'VÍA-veikart',hint:'Retning, ressurser og det som må være på plass.'});
+  }
   if(viaStaff&&decisionTaskOpen(p))out.push({href:'./#tasks',label:'Åpne tildelt VÍA-vurdering',hint:'Les innsendt veikart i den tildelte oppgaven før separat formell GO/NO-GO.'});
   if(['GO','GO_WITH_CONDITIONS'].includes(stage)&&(own(p)||viaStaff))out.push({key:'participant_agreement',label:'Avtale og beredskap',hint:'Kontaktvalg og praktiske rammer før samlet Pilot-GO.'});
   if(stage==='SER'&&role('ser_lead'))out.push({key:'ser_daily',label:'Daglig SER-operativlogg',hint:'Teamets operative normaldagslogg; deltakerens Innsjekk er separat.'});
@@ -69,7 +92,7 @@ function polishFormLibrary(){
   const note=document.createElement('article');note.dataset.formWorkflowNote='1';note.className='preview-strip';note.innerHTML='<strong>Arbeidsflyt først.</strong> Skjemaene er arbeidssteg i samme deltakerreise – ikke et separat dokumentbibliotek. Start helst fra <b>Deltakere</b> eller <b>Oppgaver</b>; da følger deltaker, fase og returpunkt automatisk med.';head.insertAdjacentElement('afterend',note);
 }
 function install(){
-  try{polishFormLibrary();renderParticipantBridge()}catch{}
+  try{resumeParticipantCard();polishFormLibrary();renderParticipantBridge()}catch{}
   if(typeof openTask==='function'&&!openTask.__aidmeFormWorkflowBridge){const prior=openTask;const wrapped=function(id){const out=prior(id);setTimeout(()=>addTaskBridge(id),0);return out};wrapped.__aidmeFormWorkflowBridge=true;openTask=wrapped}
   if(typeof renderParticipants==='function'&&!renderParticipants.__aidmeFormWorkflowBridge){const prior=renderParticipants;const wrapped=function(){const out=prior();setTimeout(renderParticipantBridge,0);return out};wrapped.__aidmeFormWorkflowBridge=true;renderParticipants=wrapped}
 }
