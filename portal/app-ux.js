@@ -31,6 +31,8 @@ function installAuthFeedback(){
 }
 
 let recoveryDialogInstance=null;
+let recoveryOwnsReturn=false;
+function aidmeRecoveryOwnsReturn(){return recoveryOwnsReturn}
 
 function recoveryIdentity(value){
   try{
@@ -233,6 +235,7 @@ function installRecoveryControls(){
     setAuthMessage('Hvis e-postadressen er registrert, får du en lenke for å velge nytt passord.','success');
   });
   client.auth.onAuthStateChange((event,recoverySession)=>{if(event==='PASSWORD_RECOVERY'){
+    recoveryOwnsReturn=true;
     // Recovery owns its explicit portal return; discard only stale task navigation intent.
     try{sessionStorage.removeItem('aidme:return-intent:v1')}catch{}
     const dialog=ensureRecoveryDialog();
