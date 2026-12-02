@@ -22,12 +22,14 @@ function ensureAuthReturnNotice(){
   box.querySelector('#cancelAuthReturn')?.addEventListener('click',()=>{clearAuthReturnIntent();box.remove()});
 }
 async function maybeResumeAuthReturn({routeToSecurity=true}={}){
-  if(authReturnBusy)return false;
+  if(authReturnBusy||(typeof aidmeRecoveryOwnsReturn==='function'&&aidmeRecoveryOwnsReturn()))return false;
   const intent=readAuthReturnIntent();if(!intent)return false;
   authReturnBusy=true;
   try{
     const {data:{session:currentSession}}=await client.auth.getSession();if(!currentSession)return false;
     const {data}=await client.auth.mfa.getAuthenticatorAssuranceLevel();
+    const latest=readAuthReturnIntent();
+    if((typeof aidmeRecoveryOwnsReturn==='function'&&aidmeRecoveryOwnsReturn())||!latest||latest.target!==intent.target||latest.createdAt!==intent.createdAt)return false;
     if(data?.currentLevel==='aal2'){
       clearAuthReturnIntent();
       location.replace(intent.target);
