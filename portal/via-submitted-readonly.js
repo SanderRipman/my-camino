@@ -15,8 +15,13 @@ let finished=false;
 let expired=false;
 const returnTask=params.get('returnTask')||'';
 const returnView=params.get('returnView')==='overview'?'overview':'tasks';
-const backHref=uuid.test(returnTask)?'./?'+new URLSearchParams({returnTask,returnView}):'./#tasks';
-for(const id of ['viaBackTop','viaBackBottom'])document.getElementById(id).href=backHref;
+const fromCard=!returnTask&&params.get('returnView')==='participants'&&uuid.test(participantId);
+const returnLabel=fromCard?'Tilbake til deltakerkortet':'Tilbake til oppgaven';
+const backHref=uuid.test(returnTask)?'./?'+new URLSearchParams({returnTask,returnView})
+  :fromCard?'./?'+new URLSearchParams({returnParticipant:participantId}):'./#tasks';
+for(const id of ['viaBackTop','viaBackBottom']){
+  const link=document.getElementById(id);link.href=backHref;link.textContent=returnLabel;
+}
 
 function setStatus(message,state='error'){
   if(expired&&state==='ready')return;
@@ -52,12 +57,16 @@ function withTimeout(promise,ms=6500){
   ]).finally(()=>clearTimeout(timer));
 }
 async function query(read){
+  if(expired)throw new Error('TIMEOUT');
   let response=await withTimeout(read());
   for(const delay of [450,800]){
     if(response?.status!==401||response?.error?.code!=='PGRST303')break;
     await withTimeout(new Promise(resolve=>setTimeout(resolve,delay)),2000);
+    if(expired)throw new Error('TIMEOUT');
     response=await withTimeout(read());
   }
+  if(expired)throw new Error('TIMEOUT');
+  if(response?.status===403)throw new Error('FORBIDDEN');
   if(response?.error)throw new Error('UNAVAILABLE');
   return response?.data;
 }
@@ -167,14 +176,16 @@ async function start(){
       .eq('participant_id',person.id).in('form_version_id',versionIds)
       .eq('status','SUBMITTED').order('submitted_at',{ascending:false})
       .limit(1).maybeSingle());
-    if(!submission){
+    if(!submission||submission.status!=='SUBMITTED'||submission.participant_id!==person.id){
       deny('Ingen fullført VÍA-registrering er lesbar med denne kontoens tilgang. Skjemaet åpnes ikke for redigering.');return;
     }
     const version=versions.find(v=>v.id===submission.form_version_id);
     if(!version){deny('Den innsendte skjemaversjonen kunne ikke verifiseres.');return;}
     render(person,definition,version,submission);
-  }catch{
-    deny('Tilgangen eller registreringen svarte ikke som forventet. Ingen data er endret. Gå tilbake til oppgaven og prøv igjen.');
+  }catch(error){
+    if(error?.message==='FORBIDDEN'){deny('Innsendt veikart er ikke tilgjengelig med denne kontoens tilgang. Ingen data er endret.');return}
+    if(error?.message==='TIMEOUT'){deny('Åpningen tok for lang tid. Ingen data er endret. Velg «'+returnLabel+'» og prøv igjen.');return}
+    deny('Tilgangen eller registreringen svarte ikke som forventet. Ingen data er endret. Velg «'+returnLabel+'» og prøv igjen.');
   }
 }
 setTimeout(()=>{
@@ -183,7 +194,7 @@ setTimeout(()=>{
     review.hidden=true;
     main.setAttribute('aria-busy','false');
     status.dataset.state='error';
-    status.textContent='Åpningen tok for lang tid. Ingen data er endret. Velg Tilbake til oppgaven.';
+    status.textContent='Åpningen tok for lang tid. Ingen data er endret. Velg «'+returnLabel+'».';
   }
 },15000);
 start();

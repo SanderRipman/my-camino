@@ -1,6 +1,6 @@
 import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 
 const root = process.cwd();
 const out = resolve(root, '_netlify_publish');
@@ -69,7 +69,11 @@ if (isPublicDev || isPublicProd) {
   const excluded = new Set(['.git', '.netlify', 'node_modules', '_netlify_publish']);
   for (const entry of await readdir(root, { withFileTypes: true })) {
     if (excluded.has(entry.name)) continue;
-    await cp(resolve(root, entry.name), resolve(out, entry.name), { recursive: true });
+    await cp(resolve(root, entry.name), resolve(out, entry.name), {
+      recursive: true,
+      // The static comparison is source material. A portal build must never publish its contents.
+      filter: source => basename(source).toLowerCase() !== 'measurement-comparison-preview.html',
+    });
   }
   await finalizePortalHtml();
   console.log(`Netlify build router: mirrored existing root publish output -> _netlify_publish with AidMe portal favicon + build-scoped local asset version ${PORTAL_BUILD_VERSION}`);
