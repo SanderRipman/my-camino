@@ -36,4 +36,5 @@ verify_enabled = true
 enabled = true
 policy = "per_worker"
 [functions.a6-task]
-verify_jwt = true
+# Local Auth uses signing keys. The handler verifies every token at Auth and requires AAL2.
+verify_jwt = false
