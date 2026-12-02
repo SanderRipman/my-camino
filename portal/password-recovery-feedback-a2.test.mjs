@@ -218,3 +218,19 @@ test('the recovery event removes only stale task return and a queued callback re
   assert.equal(f.storage.get('unrelated'),'preserved');
   assert.deepEqual(f.redirects,[]);assert.equal(f.updates(),0);
 });
+
+test('a newly queued task return remains suspended even if the recovery session is elevated',async()=>{
+  const f=fixture();
+  await f.open();
+  assert.equal(f.state(),'idle');
+  f.storage.set('aidme:return-intent:v1',JSON.stringify({target:'/portal/form-runner.html?key=synthetic',createdAt:Date.now()}));
+  vm.runInContext('function renderAll(){}; async function verifyExistingFactor(){}; async function verifyEnrollment(){};',f.context);
+  vm.runInContext(read('./app-auth-return.js'),f.context);
+  await f.runTimers(250);
+  assert.deepEqual(f.redirects,[]);
+  await f.save();
+  assert.equal(f.state(),'success');
+  f.dispatch('MFA_CHALLENGE_VERIFIED');await f.runTimers(80);
+  assert.deepEqual(f.redirects,[]);
+  await f.continue();assert.deepEqual(f.redirects,['/portal/']);
+});
