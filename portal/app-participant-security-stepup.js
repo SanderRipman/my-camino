@@ -4,8 +4,8 @@ const RETURN_KEY='aidme:participant-protected-target:v1';
 let applying=false,scheduled=false;
 function participant(){try{return typeof isStaff==='function'&&!isStaff()&&typeof ownParticipant==='function'&&!!ownParticipant()}catch{return false}}
 function aal2(){try{return assurance?.currentLevel==='aal2'}catch{return false}}
-function rememberTarget(href){try{sessionStorage.setItem(RETURN_KEY,href)}catch{}}
-function takeTarget(){try{const href=sessionStorage.getItem(RETURN_KEY);if(href)sessionStorage.removeItem(RETURN_KEY);return href||''}catch{return''}}
+function rememberTarget(href){try{const i=window.AidMeAuthA7R?.identity(session);if(i)sessionStorage.setItem(RETURN_KEY,JSON.stringify({href,userId:i.userId,sessionId:i.sessionId}))}catch{}}
+function takeTarget(){try{const raw=sessionStorage.getItem(RETURN_KEY);if(!raw)return '';sessionStorage.removeItem(RETURN_KEY);const v=JSON.parse(raw);return window.AidMeAuthA7R?.same(v,window.AidMeAuthA7R.identity(session))?v.href:''}catch{return''}}
 function schedule(){if(scheduled)return;scheduled=true;setTimeout(()=>{scheduled=false;apply()},0)}
 function securityCard(){
   const view=document.querySelector('#view-security'),grid=view?.querySelector('.settings-grid');if(!view||!grid||!participant())return;
@@ -19,7 +19,7 @@ function securityCard(){
   card.innerHTML=`<p class="eyebrow">Sikker bekreftelse</p><h3>Bekreft identiteten din når det trengs</h3><p>Dette skjemaet krever ekstra identitetsbekreftelse. <strong>Authenticator fungerer nå.</strong> BankID er planlagt som et valgfritt alternativ, men leverandørkoblingen er ennå ikke aktiv og kan ikke brukes til innlogging.</p><div class="participant-security-actions"><button class="primary" type="button" data-aidme-authenticator-choice>Fortsett med Authenticator</button><a class="ghost link-btn" href="./bankid-auth-test.html?source=participant-security">BankID · se status</a></div><p class="privacy-note">Bekreftelse gir aldri nye roller eller bredere personinnsyn. Etter vellykket tofaktor fortsetter du til skjemaet du forsøkte å åpne.</p>`;
   card.querySelector('[data-aidme-authenticator-choice]')?.addEventListener('click',()=>{
     const verified=document.querySelector('#startChallenge'),enroll=document.querySelector('#startMfa');
-    const target=!verified?.classList.contains('hidden')?verified:enroll;target?.scrollIntoView({block:'center',behavior:'smooth'});target?.focus();
+    const target=verified&&!verified.classList.contains('hidden')?verified:enroll; if(target&&!target.classList.contains('hidden')&&!target.disabled){target.click()}else{const panel=document.querySelector('#mfaChallengePanel:not(.hidden),#mfaEnrollPanel:not(.hidden)');if(panel){panel.querySelector('input[autocomplete=one-time-code]')?.focus();panel.scrollIntoView({block:'nearest'})}else window.aidmeMfaController?.render()}
   });
 }
 function removePrematureSecurityTask(){
@@ -34,7 +34,7 @@ function removePrematureSecurityTask(){
   }catch{}
 }
 function resumeProtectedTarget(){
-  if(!participant()||!aal2())return;const href=takeTarget();if(!href)return;
+  if(window.aidmeRecoveryOwnsReturn?.()||window.aidmeRecoveryBootstrapPending?.()||!participant()||!aal2())return;const href=takeTarget();if(!href)return;
   try{const u=new URL(href,location.href);if(u.origin===location.origin&&u.pathname.endsWith('/portal/form-runner.html'))location.assign(u.href)}catch{}
 }
 function apply(){

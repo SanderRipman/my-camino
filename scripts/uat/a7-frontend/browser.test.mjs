@@ -110,6 +110,8 @@ const site=createServer(async(req,res)=>{
     if(path==='/portal/')return reply('text/html; charset=utf-8',html);
     if(path==='/portal/bootstrap.js'){
       const modules=await Promise.all(['app-ux.js','app-auth-return.js'].map(name=>readFile(source(name),'utf8')));
+      // Fixture only: retain production origin checks in source; substitute isolated local origin here.
+      modules[0]=modules[0].replace("const origins=['https://demo.aidme.no','https://my.aidme.no'];",'const origins=['+JSON.stringify(portal)+",'https://my.aidme.no'];");
       return reply('text/javascript; charset=utf-8',[bootstrap,...modules].join('\n'));
     }
     if(path==='/portal/form-runner.html')return reply('text/html; charset=utf-8','<!doctype html><title>Synthetic target</title><h1>Skjema testmål</h1>');
@@ -167,6 +169,10 @@ await test('real Chrome SDK/Mailpit: no-factor participant, responsive modal, on
     let puts=0;
     page.on('request',r=>{if(r.method()==='PUT'&&r.url()===api+'/auth/v1/user')puts++;});
     await page.goto(link);
+    await ready(page,'confirm');
+    await page.locator('#recoveryExpectedEmail').fill(user.email);
+    await page.locator('#recoveryExpectedOrigin').evaluate((s,origin)=>{s.add(new Option('Isolert fixture',origin));s.value=origin},portal);
+    await page.getByRole('button',{name:'Bekreft konto og miljø'}).click();
     await ready(page,'idle');
     await mobileCheck(page);
     await passwordForm(page,{double:true});
@@ -192,6 +198,10 @@ await test('real WebKit SDK/Mailpit: enrolled factor, rejected TOTP, step-up and
   try{
     const page=await browser.newPage({viewport:{width:390,height:844},hasTouch:true,isMobile:true});
     await page.goto(link);
+    await ready(page,'confirm');
+    await page.locator('#recoveryExpectedEmail').fill(user.email);
+    await page.locator('#recoveryExpectedOrigin').evaluate((s,origin)=>{s.add(new Option('Isolert fixture',origin));s.value=origin},portal);
+    await page.getByRole('button',{name:'Bekreft konto og miljø'}).click();
     await ready(page,'mfa');
     assert.equal(await page.locator('#passwordRecoveryForm').isVisible(),false);
     const bad=totp(secret)==='000000'?'999999':'000000';

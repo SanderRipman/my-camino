@@ -31,6 +31,77 @@ function installAuthFeedback(){
 }
 
 let recoveryDialogInstance=null;
+/* A7R: UI/session continuity guard only; server Auth/RLS remains authoritative. */
+const AidMeAuthA7R=(()=>{
+  'use strict';
+  const origins=['https://demo.aidme.no','https://my.aidme.no'];
+  const intentKey='aidme:recovery-intent:a7r';
+  const normalizeEmail=value=>String(value??'').trim().toLowerCase();
+  const validEmail=value=>/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+  const environment=origin=>origins.includes(origin)?(origin===origins[0]?'Demo':'Produksjon'):null;
+  function identity(value){
+    try{
+      const payload=value?.access_token?.split('.')[1];
+      const c=JSON.parse(atob(payload.replace(/-/g,'+').replace(/_/g,'/')));
+      if(!c.sub||c.sub!==value?.user?.id||!c.session_id||!['aal1','aal2'].includes(c.aal)||!(c.exp*1000>Date.now()))return null;
+      return {userId:c.sub,sessionId:c.session_id,aal:c.aal};
+    }catch{return null}
+  }
+  const same=(a,b)=>!!a&&!!b&&a.userId===b.userId&&a.sessionId===b.sessionId;
+  async function bound(auth,expected=null,exactToken=null){
+    const first=await auth.getSession(),s=first.data?.session,i=identity(s);
+    if(first.error||!i||(expected&&!same(expected,i))||(exactToken&&s.access_token!==exactToken))return null;
+    const verified=await auth.getUser(s.access_token),u=verified.data?.user;
+    const last=await auth.getSession();
+    if(verified.error||u?.id!==i.userId||last.error||last.data?.session?.access_token!==s.access_token||!same(i,identity(last.data?.session)))return null;
+    const email=normalizeEmail(u.email);if(!validEmail(email))return null;
+    return {identity:i,accessToken:s.access_token,email};
+  }
+  function classify(result,aal){
+    const all=result?.data?.all;
+    if(result?.error||!Array.isArray(all)||all.some(f=>!f?.id||!['verified','unverified'].includes(f.status)||!f.factor_type)||!['aal1','aal2'].includes(aal))return {kind:'unknown',verified:[],pending:[]};
+    const verified=all.filter(f=>f.status==='verified'),pending=all.filter(f=>f.status==='unverified');
+    const totp=verified.filter(f=>f.factor_type==='totp');
+    if(verified.length)return {kind:aal==='aal2'?'verified-aal2':totp.length?'verified-aal1':'unsupported',verified:totp,pending};
+    if(aal==='aal2')return {kind:'unknown',verified:[],pending};
+    if(pending.length)return {kind:pending.length===1&&pending[0].factor_type==='totp'?'pending':'unsupported',verified:[],pending};
+    return {kind:'none',verified:[],pending:[]};
+  }
+  async function snapshot(auth,expected=null,exactToken=null){
+    const b=await bound(auth,expected,exactToken);if(!b)return null;
+    const [factors,assurance]=await Promise.all([auth.mfa.listFactors(),auth.mfa.getAuthenticatorAssuranceLevel(b.accessToken)]);
+    const after=await bound(auth,b.identity,b.accessToken);
+    if(!after||assurance.error||assurance.data?.currentLevel!==b.identity.aal)return null;
+    return {...b,...classify(factors,b.identity.aal),assurance:assurance.data};
+  }
+  function selectFactor(s,choice,mode){
+    const list=mode==='pending'&&s?.kind==='pending'?s.pending:mode==='verified'&&s?.kind==='verified-aal1'?s.verified:[];
+    return list.find(f=>f.id===choice)||(list.length===1&&!choice?list[0]:null);
+  }
+  async function digest(email){const data=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(normalizeEmail(email)));return Array.from(new Uint8Array(data),x=>x.toString(16).padStart(2,'0')).join('')}
+  async function rememberIntent(storage,email,origin,now=Date.now()){
+    if(!environment(origin)||!validEmail(email))return false;
+    try{storage.setItem(intentKey,JSON.stringify({origin,emailHash:await digest(email),createdAt:now}));return true}catch{return false}
+  }
+  async function checkIntent(storage,email,origin,now=Date.now()){
+    try{
+      const raw=storage.getItem(intentKey);if(!raw)return 'missing';
+      const x=JSON.parse(raw),age=now-x.createdAt;
+      if(!Number.isFinite(age)||age<0||age>30*60*1000){storage.removeItem(intentKey);return 'missing'}
+      if(x.origin!==origin||!environment(origin)||x.emailHash!==await digest(email))return 'mismatch';
+      return 'matched';
+    }catch{return 'unknown'}
+  }
+  async function confirmRecovery({storage,email,typedEmail,origin,expectedOrigin}){
+    if(!environment(origin)||origin!==expectedOrigin||!validEmail(email)||normalizeEmail(typedEmail)!==normalizeEmail(email))return false;
+    const intent=await checkIntent(storage,email,origin);
+    return intent==='matched'||intent==='missing';
+  }
+  function createFlight(){let busy=false;return {get busy(){return busy},async run(fn){if(busy)return {skipped:true};busy=true;try{return await fn()}finally{busy=false}}}}
+  return {normalizeEmail,validEmail,environment,identity,same,bound,classify,snapshot,selectFactor,rememberIntent,checkIntent,confirmRecovery,intentKey,createFlight};
+})();
+
+window.AidMeAuthA7R=AidMeAuthA7R;
 let recoveryOwnsReturn=false;
 window.aidmeRecoveryOwnsReturn=()=>recoveryOwnsReturn;
 
@@ -58,7 +129,8 @@ async function verifiedRecoverySession(expected){
   if(checked?.error||checked?.data?.user?.id!==identity.userId)return null;
   const latest=await client.auth.getSession();
   if(latest?.error||latest?.data?.session?.access_token!==current.access_token||identity.expiresAt<=Date.now())return null;
-  return {identity,accessToken:current.access_token};
+  const email=AidMeAuthA7R.normalizeEmail(checked.data.user.email);if(!AidMeAuthA7R.validEmail(email))return null;
+  return {identity,accessToken:current.access_token,email};
 }
 
 async function recoveryParticipantOnly(bound){
@@ -93,12 +165,12 @@ async function checkRecoveryAccess(expected){
   if(verified.length){
     if(bound.identity.aal==='aal2')mode='password';
     else if(verified.some(f=>f.factor_type==='totp'&&f.id))mode='mfa';
-  }else if(bound.identity.aal==='aal1'&&await recoveryParticipantOnly(bound)){
+  }else if(factors.length===0&&bound.identity.aal==='aal1'&&await recoveryParticipantOnly(bound)){
     mode='password';
   }
   const latest=await client.auth.getSession();
   return mode&&!latest.error&&latest.data?.session?.access_token===bound.accessToken&&
-    bound.identity.expiresAt>Date.now()?{...bound,mode}:null;
+    bound.identity.expiresAt>Date.now()?{...bound,mode,verifiedTotp:verified.filter(f=>f.factor_type==='totp'&&f.id)}:null;
 }
 
 async function updateRecoveryPassword(password,accessToken){
@@ -112,6 +184,7 @@ async function updateRecoveryPassword(password,accessToken){
   return {ok:response.ok,status:response.status,code:body?.code??body?.error_code,userId:body?.id};
 }
 
+window.aidmeA7rPasswordUpdate=updateRecoveryPassword;
 function ensureRecoveryDialog(){
   if(recoveryDialogInstance){
     if(!recoveryDialogInstance.isConnected)document.body.appendChild(recoveryDialogInstance);
@@ -119,7 +192,7 @@ function ensureRecoveryDialog(){
   }
   const dialog=document.createElement('dialog');dialog.id='passwordRecoveryDialog';dialog.className='task-dialog recovery-dialog';
   dialog.innerHTML=`<div class="dialog-shell"><div class="dialog-head"><div><p class="eyebrow">Kontogjenoppretting</p><h2>Velg nytt passord</h2></div></div>
-    <form id="recoveryMfaForm" hidden><p>Bekreft med Authenticator før du velger nytt passord.</p><label><span>Kode fra Authenticator</span><input id="recoveryMfaCode" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label><button id="recoveryVerify" class="primary" type="submit">Bekreft kode</button><p id="recoveryMfaHelp" class="privacy-note">Mistet tilgang til Authenticator? Kontakt din AidMe-ansvarlige for trygg hjelp.</p></form>
+    <p id="recoveryAccount" class="privacy-note" role="status" aria-live="polite">Kontrollerer konto…</p><form id="recoveryIdentityForm" hidden><p>Bekreft hvilken konto og hvilket miljø du ba om lenken fra.</p><label><span>Full e-postadresse (inkludert eventuell +tag)</span><input id="recoveryExpectedEmail" type="email" autocomplete="off" required></label><label><span>Miljø du ba om lenken fra</span><select id="recoveryExpectedOrigin" required><option value="">Velg miljø</option><option value="https://demo.aidme.no">Demo · demo.aidme.no</option><option value="https://my.aidme.no">Produksjon · my.aidme.no</option></select></label><button class="primary" type="submit">Bekreft konto og miljø</button></form><form id="recoveryMfaForm" hidden><label><span>Velg Authenticator</span><select id="recoveryFactorChoice"></select></label><p>Bekreft med Authenticator før du velger nytt passord.</p><label><span>Kode fra Authenticator</span><input id="recoveryMfaCode" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label><button id="recoveryVerify" class="primary" type="submit">Bekreft kode</button><p id="recoveryMfaHelp" class="privacy-note">Mistet tilgang til Authenticator? Kontakt din AidMe-ansvarlige for trygg hjelp.</p></form>
     <form id="passwordRecoveryForm" hidden><p>Bruk minst 12 tegn. Begge feltene må være like.</p><label><span>Nytt passord</span><input id="recoveryPassword" type="password" minlength="12" autocomplete="new-password" required></label><label><span>Gjenta nytt passord</span><input id="recoveryPassword2" type="password" minlength="12" autocomplete="new-password" required></label><button class="primary" type="submit">Lagre nytt passord</button></form>
     <p id="passwordRecoveryMessage" class="message" role="status" aria-live="polite"></p><div class="dialog-actions"><button id="recoveryContinue" class="primary" type="button" hidden>Fortsett til portalen</button><button id="recoveryCancel" class="ghost" type="button">Lukk</button></div></div>`;
   document.body.appendChild(dialog);recoveryDialogInstance=dialog;
@@ -128,20 +201,49 @@ function ensureRecoveryDialog(){
   const mfa=dialog.querySelector('#recoveryMfaForm'),mfaCode=dialog.querySelector('#recoveryMfaCode'),verify=dialog.querySelector('#recoveryVerify'),cancel=dialog.querySelector('#recoveryCancel');
   const unknown='Vi fikk ikke bekreftet om passordet ble oppdatert. Prøv å logge inn med det nye passordet i et separat privat vindu. Hvis det ikke fungerer, be om en ny lenke.';
   const inactive='Gjenopprettingsøkten kan ikke bekreftes. Be om en ny lenke for riktig konto.';
-  let state='closed',expected=null,timer=null,started=false,dispatched=false;
+  let state='closed',expected=null,timer=null,started=false,dispatched=false,recoveryOwner=null;
+  const confirmForm=dialog.querySelector('#recoveryIdentityForm'),accountText=dialog.querySelector('#recoveryAccount'),typedEmail=dialog.querySelector('#recoveryExpectedEmail'),expectedOrigin=dialog.querySelector('#recoveryExpectedOrigin');
+  const factorChoice=dialog.querySelector('#recoveryFactorChoice');
+  let confirmedEmail=null,confirmedOrigin=null;
+  function showVerifiedAccount(bound){accountText.textContent=bound.email+' · '+(AidMeAuthA7R.environment(location.origin)||'Ukjent miljø')+' ('+location.origin+')'}
+  function populateFactors(factors){
+    factorChoice.replaceChildren();
+    if(factors.length>1){const o=document.createElement('option');o.value='';o.textContent='Velg riktig Authenticator';factorChoice.append(o)}
+    for(const f of factors){const o=document.createElement('option');o.value=f.id;o.textContent=f.friendly_name||'Authenticator '+(factors.indexOf(f)+1);factorChoice.append(o)}
+    factorChoice.parentElement.hidden=factors.length<2;factorChoice.required=factors.length>1;
+  }
+  async function confirmed(bound){
+    return !!bound&&confirmedEmail===bound.email&&confirmedOrigin===location.origin&&await AidMeAuthA7R.confirmRecovery({storage:localStorage,email:bound.email,typedEmail:confirmedEmail,origin:location.origin,expectedOrigin:confirmedOrigin});
+  }
+  confirmForm.addEventListener('submit',async event=>{
+    event.preventDefault();if(state!=='confirm')return;
+    const email=AidMeAuthA7R.normalizeEmail(typedEmail.value),origin=expectedOrigin.value;
+    wait('checking','Kontrollerer konto og miljø…',()=>feedback('blocked',inactive));
+    try{
+      const bound=await checkRecoveryAccess(expected);
+      if(state!=='checking')return;
+      const ok=bound&&await AidMeAuthA7R.confirmRecovery({storage:localStorage,email:bound.email,typedEmail:email,origin:location.origin,expectedOrigin:origin});
+      if(state!=='checking')return;
+      if(!ok){feedback('blocked','Konto eller miljø samsvarer ikke med forventet gjenoppretting. Ingen passordendring er utført. Lukk og kontakt AidMe ved behov.');return}
+      confirmedEmail=bound.email;confirmedOrigin=origin;typedEmail.value='';expectedOrigin.value='';
+      if(bound.mode==='mfa'){populateFactors(bound.verifiedTotp);feedback('mfa','Bekreft eksisterende Authenticator for denne kontoen.')}else feedback('idle','Konto og miljø bekreftet. Velg nytt passord.');
+    }catch{if(state==='checking')feedback('blocked',inactive)}
+  });
+
 
   function clearInputs(){first.value='';second.value='';mfaCode.value=''}
   function feedback(value,text){
     clearTimeout(timer);timer=null;state=value;dialog.dataset.recoveryState=value;message.textContent=text;
     const pending=['checking','verifying','pending'].includes(value);
     dialog.setAttribute('aria-busy',String(pending));
+    confirmForm.hidden=value!=='confirm';confirmForm.style.display=confirmForm.hidden?'none':'';
     form.hidden=value!=='idle';form.style.display=value==='idle'?'':'none';
     mfa.hidden=!['mfa','verifying'].includes(value);mfa.style.display=mfa.hidden?'none':'';
     next.hidden=value!=='success';next.style.display=next.hidden?'none':'';
     submit.disabled=value!=='idle';first.disabled=submit.disabled;second.disabled=submit.disabled;
     verify.disabled=value!=='mfa';mfaCode.disabled=verify.disabled;
-    cancel.hidden=value==='pending';cancel.style.display=cancel.hidden?'none':'';
-    if(['closed','blocked','unknown'].includes(value)){expected=null;clearInputs()}
+    cancel.hidden=value==='pending'||value==='success';cancel.style.display=cancel.hidden?'none':'';
+    if(['closed','blocked','unknown'].includes(value)){expected=null;confirmedEmail=null;confirmedOrigin=null;typedEmail.value='';expectedOrigin.value='';accountText.textContent='Konto ikke bekreftet';clearInputs()}
     if(value==='mfa')mfaCode.focus();
     if(value==='success')next.focus();
   }
@@ -156,7 +258,7 @@ function ensureRecoveryDialog(){
   }
   async function begin(value){
     if(started)return;
-    started=true;expected=recoveryIdentity(value);
+    started=true;expected=recoveryIdentity(value);recoveryOwner=expected;
     if(!dialog.open)dialog.showModal();
     if(!expected){feedback('blocked',inactive);return}
     wait('checking','Kontrollerer gjenopprettingsøkten…',()=>feedback('blocked',inactive));
@@ -164,17 +266,41 @@ function ensureRecoveryDialog(){
       const bound=await checkRecoveryAccess(expected);
       if(state!=='checking')return;
       if(!bound){feedback('blocked','Kontotilgangen kunne ikke bekreftes. Kontakt din AidMe-ansvarlige for trygg hjelp.');return}
-      if(bound.mode==='mfa')feedback('mfa','Bekreft Authenticator for denne gjenopprettingen.');
-      else feedback('idle','');
+      showVerifiedAccount(bound);feedback('confirm','Kontroller at dette er riktig konto og miljø.');
     }catch{if(state==='checking')feedback('blocked',inactive)}
   }
 
   client.auth.onAuthStateChange((event,value)=>{
     if(expected&&(event==='SIGNED_OUT'||(value&&!sameRecoverySession(expected,recoveryIdentity(value)))))stop();
   });
-  function close(){
-    if(state==='pending')return;
-    feedback('closed','');dialog.close();
+  // Closing is a terminal recovery action, never an implicit sign-out of an unknown account.
+  let recoveryClosing=false;
+  async function close(){
+    if(state==='pending'||state==='success'||state==='closed'||recoveryClosing)return;
+    recoveryClosing=true;
+    feedback('blocked','Avslutter gjenoppretting sikkert…');
+    cancel.disabled=true;
+    const safeExit='En annen eller ukjent økt kan være aktiv. Ingen annen konto logges ut. Lukk denne fanen og åpne portalen i et separat privat vindu.';
+    try{
+      const first=await client.auth.getSession();
+      if(first.error||!first.data||!Object.hasOwn(first.data,'session')){feedback('blocked',safeExit);return}
+      const current=first.data.session;
+      if(current!==null){
+        if(!sameRecoverySession(recoveryOwner,recoveryIdentity(current))){feedback('blocked',safeExit);return}
+        const verified=await verifiedRecoverySession(recoveryOwner);
+        if(!verified||verified.accessToken!==current.access_token){feedback('blocked',safeExit);return}
+        const last=await client.auth.getSession();
+        if(last.error||last.data?.session?.access_token!==verified.accessToken||!sameRecoverySession(recoveryOwner,recoveryIdentity(last.data?.session))){feedback('blocked',safeExit);return}
+        const result=await client.auth.signOut({scope:'local'});
+        if(result.error){feedback('blocked',safeExit);return}
+      }
+      // A known signed-out state is safe even when no recoveryOwner exists (expired link/reload).
+      // Recheck after any sign-out/await. A newly active or unreadable account must not be resumed.
+      const final=await client.auth.getSession();
+      if(final.error||final.data?.session!==null){feedback('blocked',safeExit);return}
+      window.aidmeClearRecoveryHold?.();
+      feedback('closed','');dialog.close();location.replace('/portal/');
+    }catch{feedback('blocked',safeExit)}finally{recoveryClosing=false;cancel.disabled=false}
   }
   dialog.addEventListener('cancel',event=>{event.preventDefault();close()});
   dialog.addEventListener('close',stop);
@@ -186,7 +312,7 @@ function ensureRecoveryDialog(){
       const result=await client.auth.getSession();
       if(state!=='success')return;
       if(result?.error||!sameRecoverySession(expected,recoveryIdentity(result?.data?.session))){stop();return}
-      close();location.replace('/portal/');
+      window.aidmeClearRecoveryHold?.();feedback('closed','');dialog.close();location.replace('/portal/');
     }catch{if(state==='success')stop()}
   });
   mfa.addEventListener('submit',async event=>{
@@ -200,14 +326,15 @@ function ensureRecoveryDialog(){
       const factors=await client.auth.mfa.listFactors();
       if(state!=='verifying')return;
       if(factors?.error){feedback('mfa','Kunne ikke kontrollere Authenticator. Prøv igjen.');return}
-      const factor=factors?.data?.totp?.find(item=>item.status==='verified'&&item.id);
+      const list=factors?.data?.all?.filter(item=>item.status==='verified'&&item.factor_type==='totp'&&item.id)||[];
+      const factor=list.find(item=>item.id===factorChoice.value)||(list.length===1&&!factorChoice.value?list[0]:null);
       if(!factor){feedback('blocked','Ingen verifisert Authenticator er tilgjengelig. Kontakt din AidMe-ansvarlige for trygg hjelp.');return}
       const challenge=await client.auth.mfa.challenge({factorId:factor.id});
       if(state!=='verifying')return;
       if(challenge?.error||!challenge?.data?.id){feedback('mfa','Kunne ikke starte sikkerhetsbekreftelsen. Prøv igjen.');return}
       const current=await verifiedRecoverySession(expected);
       if(state!=='verifying')return;
-      if(!current){feedback('blocked',inactive);return}
+      if(!current||!await confirmed(current)||state!=='verifying'||(await verifiedRecoverySession(expected))?.accessToken!==current.accessToken){feedback('blocked',inactive);return}
       const result=await client.auth.mfa.verify({factorId:factor.id,challengeId:challenge.data.id,code});
       if(state!=='verifying')return;
       if(result?.error||!result?.data?.access_token){feedback('mfa','Koden ble ikke godkjent eller er utløpt. Prøv med en ny kode.');return}
@@ -231,8 +358,10 @@ function ensureRecoveryDialog(){
     try{
       const bound=await checkRecoveryAccess(expected);
       if(state!=='pending')return;
-      if(!bound){feedback('blocked',inactive);return}
-      if(bound.mode==='mfa'){feedback('mfa','Bekreft Authenticator før passordet lagres.');return}
+      if(!bound||!await confirmed(bound)){feedback('blocked',inactive);return}
+      if(state!=='pending')return;
+      if((await verifiedRecoverySession(expected))?.accessToken!==bound.accessToken||state!=='pending'){feedback('blocked',inactive);return}
+      if(bound.mode==='mfa'){populateFactors(bound.verifiedTotp);feedback('mfa','Bekreft Authenticator før passordet lagres.');return}
       dispatched=true;
       const result=await updateRecoveryPassword(password,bound.accessToken);
       if(state!=='pending')return;
@@ -243,12 +372,12 @@ function ensureRecoveryDialog(){
       if(result.status===401&&['session_expired','session_not_found','bad_jwt'].includes(result.code)){feedback('blocked',inactive);return}
       if([400,422].includes(result.status)&&result.code==='weak_password'){feedback('idle','Passordet oppfyller ikke sikkerhetskravene. Velg et annet passord.');return}
       if([400,422].includes(result.status)&&result.code==='same_password'){feedback('idle','Velg et passord som er forskjellig fra det du bruker nå.');return}
-      if(result.ok&&result.userId===expected?.userId){feedback('success','Passordet er endret.');return}
+      if(result.ok&&result.userId===expected?.userId){feedback('success','Passordet er endret for '+bound.email+' · '+AidMeAuthA7R.environment(location.origin)+'.');return}
       feedback('unknown',unknown);
     }catch{if(state==='pending')feedback(dispatched?'unknown':'blocked',dispatched?unknown:inactive)}
   });
 
-  dialog.beginRecovery=begin;
+  dialog.beginRecovery=begin;dialog.blockRecovery=()=>{started=true;if(!dialog.open)dialog.showModal();feedback('blocked','Gjenopprettingslenken kunne ikke bekreftes. Ingen passordendring er utført. Velg Lukk for trygg avslutning. Hvis en annen eller ukjent konto er aktiv, må du bruke et separat privat vindu.')};
   feedback('closed','');
   return dialog;
 }
@@ -262,27 +391,41 @@ function installRecoveryControls(){
   const row=document.createElement('div');row.className='auth-help-row';
   row.innerHTML=`<button id="forgotPasswordButton" class="auth-link" type="button">Glemt passord?</button><button id="forgotUsernameButton" class="auth-link" type="button">Glemt e-post?</button>`;
   form.appendChild(row);
-  const note=document.createElement('div');note.id='usernameHelp';note.className='auth-inline-help hidden';note.textContent='AidMe bruker e-postadressen du ble invitert med som brukernavn. Hvis du ikke husker hvilken adresse som ble brukt, kontakt din AidMe-/programkontakt.';form.appendChild(note);
+  const note=document.createElement('div');note.id='usernameHelp';note.className='auth-inline-help hidden';note.textContent='AidMe bruker hele e-postadressen du ble invitert med, inkludert eventuell +tag. Kontakt AidMe hvis du ikke husker adressen.';form.appendChild(note);
   row.querySelector('#forgotUsernameButton').addEventListener('click',()=>note.classList.toggle('hidden'));
-  row.querySelector('#forgotPasswordButton').addEventListener('click',async()=>{
-    const email=(document.querySelector('#email')?.value||'').trim().toLowerCase();
-    if(!email){setAuthMessage('Skriv inn e-postadressen din først, og velg deretter «Glemt passord?».','error');document.querySelector('#email')?.focus();return}
+  const button=row.querySelector('#forgotPasswordButton'),flight=AidMeAuthA7R.createFlight();
+  button.addEventListener('click',async()=>{
+    if(flight.busy)return;
+    const email=AidMeAuthA7R.normalizeEmail(document.querySelector('#email')?.value);
     const redirectTo=recoveryRedirectTarget(location.origin);
+    if(!AidMeAuthA7R.validEmail(email)){setAuthMessage('Skriv inn hele e-postadressen først.','error');document.querySelector('#email')?.focus();return}
     if(!redirectTo){setAuthMessage('Åpne demo.aidme.no eller my.aidme.no for å be om en ny lenke.','error');return}
-    setAuthMessage('Sender lenke for nytt passord…','info');
-    const {error}=await client.auth.resetPasswordForEmail(email,{redirectTo});
-    if(error){setAuthMessage('Kunne ikke sende lenken akkurat nå. Prøv igjen om litt.','error');return}
-    // Enumeration-safe wording: same message regardless of whether the address exists.
-    setAuthMessage('Hvis e-postadressen er registrert, får du en lenke for å velge nytt passord.','success');
+    if(!window.confirm('Send lenke for nytt passord til '+email+' på '+AidMeAuthA7R.environment(location.origin)+'?'))return;
+    await flight.run(async()=>{
+      button.disabled=true;setAuthMessage('Sender sikker lenke for '+email+'…','info');
+      try{
+        await AidMeAuthA7R.rememberIntent(localStorage,email,location.origin);
+        await client.auth.resetPasswordForEmail(email,{redirectTo});
+      }catch{/* Same result text for provider/network errors; never disclose account existence. */}
+      finally{button.disabled=false;setAuthMessage('Hvis '+email+' er registrert og forespørselen ble mottatt, får du en lenke. Sjekk riktig mottaker og miljø.','info')}
+    });
   });
-  client.auth.onAuthStateChange((event,recoverySession)=>{if(event==='PASSWORD_RECOVERY'){
+  function onRecovery(recoverySession){
     recoveryOwnsReturn=true;
-    // Recovery owns its explicit portal return; discard only stale task navigation intent.
-    try{sessionStorage.removeItem('aidme:return-intent:v1')}catch{}
+    try{sessionStorage.removeItem('aidme:return-intent:v1');sessionStorage.removeItem('aidme:participant-protected-target:v1')}catch{}
     const dialog=ensureRecoveryDialog();
-    // Supabase auth callbacks are synchronous. Start the verified flow outside the SDK callback.
-    setTimeout(()=>dialog.beginRecovery(recoverySession),0)
-  }});
+    setTimeout(()=>dialog.beginRecovery(recoverySession),0);
+  }
+  client.auth.onAuthStateChange((event,recoverySession)=>{if(event==='PASSWORD_RECOVERY'){window.aidmeTakeRecoverySession?.();onRecovery(recoverySession)}});
+  const early=window.aidmeTakeRecoverySession?.();if(early)onRecovery(early);
+  // A malformed/expired recovery URL must not silently open an ordinary existing account.
+  if(window.aidmeRecoveryBootstrapPending?.()&&!early)setTimeout(async()=>{
+    if(recoveryOwnsReturn)return;
+    try{await client.auth.getSession()}catch{}
+    if(!recoveryOwnsReturn&&window.aidmeRecoveryBootstrapPending?.()){
+      recoveryOwnsReturn=true;ensureRecoveryDialog().blockRecovery();
+    }
+  },0);
 }
 
 function ensureSevenDayOption(){
