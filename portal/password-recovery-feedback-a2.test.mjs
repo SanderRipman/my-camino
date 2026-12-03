@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {webcrypto} from 'node:crypto';
 
 const read=name=>fs.readFileSync(new URL(name,import.meta.url),'utf8');
 const source=read('./app-ux.js');
@@ -21,13 +22,15 @@ const unsupported='https://isolated-fixture.invalid';
 
 function session({id=user,sid=sessionId,aal='aal2',exp=Date.now()/1000+600}={}){
   const claims={sub:id,session_id:sid,aal,exp};
-  return {user:{id},access_token:'fixture.'+Buffer.from(JSON.stringify(claims)).toString('base64url')+'.fixture'};
+  return {user:{id,email:'test+fag@example.invalid'},access_token:'fixture.'+Buffer.from(JSON.stringify(claims)).toString('base64url')+'.fixture'};
 }
 class Element{
   listeners={};attributes={};dataset={};style={};children=new Map();
   value='';disabled=false;hidden=false;open=false;isConnected=true;
   classList={toggle(){},contains(){return false}};
-  querySelector(key){if(!this.children.has(key))this.children.set(key,new Element());return this.children.get(key)}
+  querySelector(key){if(!this.children.has(key)){const el=new Element();el.parentElement=this;this.children.set(key,el)}return this.children.get(key)}
+  replaceChildren(){}
+  append(...nodes){}
   addEventListener(type,fn){(this.listeners[type]??=[]).push(fn)}
   setAttribute(key,value){this.attributes[key]=value}
   appendChild(node){node.isConnected=true;(this.appended??=[]).push(node)}
@@ -40,7 +43,7 @@ function deferred(){let resolve;const promise=new Promise(r=>{resolve=r});return
 
 function fixture(code=source,settings={}){
   const calls=[],redirects=[],listeners=[],timers=new Map(),storage=new Map(),logs=[];
-  const login=new Element(),input={value:'test@example.invalid',focus(){}};
+  const login=new Element(),input={value:'test+fag@example.invalid',focus(){}};const intents=new Map();
   let current=settings.session??session(),timer=0,dispatch;
   const auth={
     async getSession(){calls.push('session');return {data:{session:current},error:null}},
@@ -50,6 +53,7 @@ function fixture(code=source,settings={}){
       return recognized?{data:{user:current.user},error:null}:{data:{},error:{code:'not-recognized'}};
     },
     onAuthStateChange(fn){listeners.push(fn)},
+    async signOut(opts){assert.equal(opts.scope,'local');current=null;dispatch('SIGNED_OUT',null);return {error:null}},
     async resetPasswordForEmail(_address,{redirectTo}){calls.push(['reset',redirectTo]);return {error:null}},
     mfa:{
       async listFactors(){
@@ -69,10 +73,11 @@ function fixture(code=source,settings={}){
     },
   };
   const context=vm.createContext({
-    URL,atob,window:{},document:{body:{appendChild(node){node.isConnected=true}},createElement:()=>new Element(),
+    URL,atob,crypto:webcrypto,TextEncoder,Uint8Array,window:{confirm:()=>true},document:{body:{appendChild(node){node.isConnected=true}},createElement:()=>new Element(),
       querySelector:key=>key==='#loginForm'?login:key==='#email'?input:null},
-    location:{origin:settings.origin??unsupported,replace(path){redirects.push(path)}},
+    location:{origin:settings.origin??'https://demo.aidme.no',replace(path){redirects.push(path)}},
     setAuthMessage(message){logs.push(message)},
+    localStorage:{getItem:k=>intents.get(k)??null,setItem:(k,v)=>intents.set(k,v),removeItem:k=>intents.delete(k)},
     sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
     clearTimeout:key=>timers.delete(key),setTimeout(fn,ms){timers.set(++timer,{fn,ms});return timer},
     client:{auth},SUPABASE_URL:unsupported,SUPABASE_PUBLISHABLE_KEY:'public-fixture',
@@ -108,7 +113,7 @@ function fixture(code=source,settings={}){
   return {context,storage,calls,redirects,logs,form,first,second,next,dialog,message,mfa,mfaCode,
     state:()=>dialog.dataset.recoveryState,
     updates:()=>calls.filter(x=>x==='update').length,
-    async open(value=current){dispatch('PASSWORD_RECOVERY',value);await runTimers(0)},
+    async open(value=current){dispatch('PASSWORD_RECOVERY',value);await runTimers(0);if(dialog.dataset.recoveryState==='confirm'){dialog.querySelector('#recoveryExpectedEmail').value='test+fag@example.invalid';dialog.querySelector('#recoveryExpectedOrigin').value=settings.origin??'https://demo.aidme.no';await dialog.querySelector('#recoveryIdentityForm').emit('submit')}},
     change(value){current=value;dispatch('SIGNED_IN',value)},
     quietChange(value){current=value},
     dispatch,runTimers,
@@ -120,7 +125,7 @@ function fixture(code=source,settings={}){
   };
 }
 
-async function untilDispatched(f){for(let count=0;count<30&&!f.updates();count++)await Promise.resolve();assert.equal(f.updates(),1)}
+async function untilDispatched(f){for(let count=0;count<100&&!f.updates();count++)await new Promise(r=>setTimeout(r,1));assert.equal(f.updates(),1)}
 
 test('compiled portal contains the exact maintained recovery module',()=>assert.ok(bundle.includes(recoveryCode(source))));
 for(const [name,code] of [['source',source],['bundle',bundle]]){
@@ -154,7 +159,7 @@ for(const [name,code] of [['source',source],['bundle',bundle]]){
     const f=fixture(code,{session:session({aal:'aal1'}),factors:[{status:'unverified',id:'ignored'}]});
     await f.open();await f.verify('invalid');assert.equal(f.calls.includes('challenge'),false);
     await f.verify();assert.equal(f.state(),'blocked');assert.equal(f.updates(),0);
-    assert.match(f.message.textContent,/kunne ikke bekreftes/);f.close();assert.equal(f.dialog.open,false);
+    assert.match(f.message.textContent,/kunne ikke bekreftes/);await f.close();assert.equal(f.dialog.open,false);
   });
   test(name+': account, same-account session, or recovery freshness mismatch fails closed',async()=>{
     for(const current of [session({id:'other'}),session({sid:'other'}),session({exp:1})]){
@@ -196,7 +201,7 @@ for(const [name,code] of [['source',source],['bundle',bundle]]){
     const saving=f.save();await untilDispatched(f);
     await f.save();await f.open();assert.equal(f.updates(),1);assert.equal(f.state(),'pending');
     await f.runTimers(20000);assert.equal(f.state(),'unknown');
-    pending.resolve(success);await saving;f.close();await f.open();await f.save();
+    pending.resolve(success);await saving;await f.close();await f.open();await f.save();
     assert.equal(f.updates(),1);assert.equal(f.next.hidden,true);
   });
   test(name+': sign-out while a write is unresolved prevents automatic continuation',async()=>{

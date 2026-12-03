@@ -16,7 +16,7 @@ permissions:
 jobs:
   browser-auth:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 35
     defaults:
       run:
         working-directory: scripts/uat/a7-frontend
@@ -44,8 +44,13 @@ jobs:
             grep -Ei 'Error|Failed|Fatal|migration|excluded|unhealthy' /tmp/a7-frontend-start.log | head -30 | sed -E 's/(eyJ[A-Za-z0-9._-]+|sb_(publishable|secret)_[A-Za-z0-9_-]+)/[redacted]/g' || true
             exit 1
           }
+      - name: Build exact portal for the full browser fixture
+        working-directory: .
+        run: |
+          node portal/build-app.mjs
+          node --check portal/app.js
       - name: Exercise portal recovery against the real SDK and local Auth
-        timeout-minutes: 10
+        timeout-minutes: 14
         run: |
           # Only disposable local credentials; do not print or upload the status file.
           umask 077

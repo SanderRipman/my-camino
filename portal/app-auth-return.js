@@ -18,7 +18,7 @@ function authReturnIdentity(session){
 function sameAuthReturnSession(a,b){
   return !!a&&!!b&&a.userId===b.userId&&a.sessionId===b.sessionId;
 }
-function ownsRecoveryReturn(){return window.aidmeRecoveryOwnsReturn?.()===true}
+function ownsRecoveryReturn(){return window.aidmeRecoveryBootstrapPending?.()===true||window.aidmeRecoveryOwnsReturn?.()===true}
 
 function readAuthReturnIntent(){
   try{
