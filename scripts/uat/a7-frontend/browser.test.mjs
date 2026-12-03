@@ -98,7 +98,8 @@ const html='<!doctype html><html lang="nb"><meta charset="utf-8"><meta name="vie
  '<script src="./sdk.js"></script><script src="./bootstrap.js"></script></html>';
 const bootstrap='const SUPABASE_URL='+JSON.stringify(api)+';const SUPABASE_PUBLISHABLE_KEY='+JSON.stringify(anon)+';'+
  'const client=supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);window.fixtureClient=client;'+
- 'let drawChart=()=>{},openTask=()=>{},renderAll=()=>{},verifyExistingFactor=async()=>{},verifyEnrollment=async()=>{},show=()=>{};let isStaff=()=>false;';
+ // Match the real portal app.js initial empty task collection used by updateMobileAttention.
+ 'let tasks=[];let drawChart=()=>{},openTask=()=>{},renderAll=()=>{},verifyExistingFactor=async()=>{},verifyEnrollment=async()=>{},show=()=>{};let isStaff=()=>false;';
 const source=filename=>new URL('../../../portal/'+filename,import.meta.url);
 const assets={'/portal/sdk.js':new URL('./node_modules/@supabase/supabase-js/dist/umd/supabase.js',import.meta.url)};
 for(const name of ['app-ux.js','app-auth-return.js','styles.css','ux.css','form-review.css','via-submitted-readonly.js'])assets['/portal/'+name]=source(name);
