@@ -46,8 +46,8 @@ async function newUser(label,{participant=false,staff=false}={}){
 async function login(user,secret=password){
   return response(await request('/auth/v1/token?grant_type=password',{body:{email:user.email,password:secret}}));
 }
-async function emailLink(user,type='recovery'){
-  response(await request('/auth/v1/'+(type==='recovery'?'recover':'otp')+'?redirect_to='+encodeURIComponent(portal+'/portal/'),
+async function emailLink(user,type='recovery',send=true){
+  if(send)response(await request('/auth/v1/'+(type==='recovery'?'recover':'otp')+'?redirect_to='+encodeURIComponent(portal+'/portal/'),
     {body:{email:user.email,...(type==='recovery'?{}:{create_user:false})}}));
   for(let i=0;i<30;i++){
     const inbox=await fetch(mail+'/api/v1/messages',{signal:AbortSignal.timeout(5000)}).then(r=>r.json());
@@ -126,6 +126,19 @@ const site=createServer(async(req,res)=>{
       return reply('text/javascript; charset=utf-8',localSrc);
     }
     if(Object.hasOwn(assets,path))return reply(path.endsWith('.css')?'text/css':'text/javascript',await readFile(assets[path]));
+    // Full built-portal fixture: only local, known flat portal assets; never proxy a live endpoint.
+    if(path==='/portal/app.js'){
+      let code=await readFile(source('app.js'),'utf8');
+      const swap=(before,after)=>{assert.ok(typeof before==='string'?code.includes(before):before.test(code),'Expected full build fixture anchor');code=code.replace(before,()=>after)};
+      swap(/const SUPABASE_URL='[^']+';/, 'const SUPABASE_URL='+JSON.stringify(api)+';');
+      swap(/const SUPABASE_PUBLISHABLE_KEY='[^']+';/, 'const SUPABASE_PUBLISHABLE_KEY='+JSON.stringify(anon)+';');
+      swap("const origins=['https://demo.aidme.no','https://my.aidme.no'];",'const origins=['+JSON.stringify(portal)+",'https://my.aidme.no'];");
+      swap("return ['https://demo.aidme.no','https://my.aidme.no'].includes(origin)?origin+'/portal/':null;","return ["+JSON.stringify(portal)+",'https://my.aidme.no'].includes(origin)?origin+'/portal/':null;");
+      return reply('text/javascript; charset=utf-8',code);
+    }
+    if(/^\/portal\/[a-zA-Z0-9_-]+\.(js|css)$/.test(path)){
+      return reply(path.endsWith('.css')?'text/css':'text/javascript',await readFile(source(path.split('/').pop())));
+    }
     res.writeHead(404).end();
   }catch{res.writeHead(500).end();}
 });
@@ -185,7 +198,8 @@ await test('real Chrome SDK/Mailpit: no-factor participant, responsive modal, on
     assert.equal((await login(user,change)).user.id,user.id);
     const replay=await browser.newPage();
     await replay.goto(link);
-    await replay.waitForFunction(()=>!document.querySelector('#passwordRecoveryDialog')?.open);
+    await replay.waitForFunction(async()=>!(await fixtureClient.auth.getSession()).data.session);
+    assert.equal(await replay.locator('#passwordRecoveryForm').isVisible(),false);
     assert.equal(await replay.evaluate(async()=>Boolean((await fixtureClient.auth.getSession()).data.session)),false);
   }finally{await browser.close();}
 });
@@ -359,6 +373,96 @@ await test('real SDK: account changes while the verified AAL2 return awaits Auth
     assert.equal(await page.evaluate(()=>location.pathname),'/portal/');
     assert.equal(await page.getByRole('heading',{name:'Skjema testmål'}).count(),0);
   }finally{await browser.close();}
+});
+
+// The five existing tests above retain the narrow fixture for focused A7 regressions.
+ // The tests below boot the actual generated app.js, real HTML, late runtime layers and pinned SDK.
+ // Fixture schema is deliberately synthetic; this is not a production-schema/authorization proof.
+async function fullContext(browser){
+  const context=await browser.newContext({serviceWorkers:'block'});
+  const actualHtml=(await readFile(source('index.html'),'utf8')).replace('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2','./sdk.js');
+  assert.ok(actualHtml.includes('./sdk.js')&&actualHtml.includes('./app.js?'));
+  await context.route('**/*',async route=>{
+    const u=new URL(route.request().url());
+    if(u.origin!==portal&&u.origin!==api)return route.abort('blockedbyclient');
+    if(u.origin===portal&&u.pathname==='/portal/'&&route.request().isNavigationRequest()){
+      return route.fulfill({status:200,contentType:'text/html; charset=utf-8',body:actualHtml});
+    }
+    return route.continue();
+  });
+  return context;
+}
+async function confirmFullRecovery(page,user,origin=portal){
+  await ready(page,'confirm');
+  assert.ok((await page.locator('#recoveryAccount').innerText()).includes(user.email));
+  await page.locator('#recoveryExpectedEmail').fill(user.email);
+  await page.locator('#recoveryExpectedOrigin').evaluate((select,value)=>{select.add(new Option('Disposable fixture',value));select.value=value},origin);
+  await page.getByRole('button',{name:'Bekreft konto og miljø'}).click();
+}
+await test('REV2 full generated portal: exact plus alias, actual recovery request, new tab, one write, expired exit and new login',async()=>{
+  const user=await newUser('rev2+participant',{participant:true});
+  const browser=await chromium.launch();
+  try{
+    const context=await fullContext(browser),requestPage=await context.newPage();
+    await requestPage.goto(portal+'/portal/');
+    await requestPage.locator('#authView').waitFor({state:'visible',timeout:15000});
+    await requestPage.locator('#email').fill(user.email);
+    requestPage.once('dialog',async d=>{assert.ok(d.message().includes(user.email));await d.accept()});
+    const sent=requestPage.waitForResponse(r=>r.url().startsWith(api+'/auth/v1/recover')&&r.request().method()==='POST');
+    await requestPage.getByRole('button',{name:'Glemt passord?'}).click();
+    const response=await sent;assert.equal(response.status(),200);
+    assert.equal(response.request().postDataJSON().email,user.email);
+    assert.equal(new URL(response.url()).searchParams.get('redirect_to'),portal+'/portal/');
+    const link=await emailLink(user,'recovery',false);
+    const page=await context.newPage();let puts=0;
+    page.on('request',r=>{if(r.method()==='PUT'&&r.url()===api+'/auth/v1/user')puts++});
+    await page.goto(link);
+    await confirmFullRecovery(page,user);
+    await ready(page,'idle');
+    await passwordForm(page,{double:true});
+    await ready(page,'success');assert.equal(puts,1);
+    await page.getByRole('button',{name:'Fortsett til portalen'}).click();
+    await page.locator('#passwordRecoveryDialog').waitFor({state:'hidden'});
+    assert.equal((await login(user,change)).user.id,user.id);
+    const isolated=await fullContext(browser),expired=await isolated.newPage();
+    await expired.goto(portal+'/portal/');
+    await expired.locator('#authView').waitFor({state:'visible'});
+    await expired.evaluate(()=>sessionStorage.setItem('aidme:recovery-hold:a7r','1'));
+    await expired.reload();await ready(expired,'blocked');
+    assert.equal(await expired.locator('#passwordRecoveryForm').isVisible(),false);
+    await expired.locator('#recoveryCancel').click();
+    await expired.locator('#authView').waitFor({state:'visible',timeout:15000});
+    assert.equal(await expired.evaluate(()=>sessionStorage.getItem('aidme:recovery-hold:a7r')),null);
+    await expired.locator('#email').fill(user.email);await expired.locator('#password').fill(change);
+    await expired.locator('#loginForm button[type=submit]').click();
+    await expired.waitForFunction(async id=>(await client.auth.getUser()).data.user?.id===id,user.id);
+  }finally{await browser.close()}
+});
+await test('REV2 full generated portal: recovery identity mismatch prevents any write and signout clears a real dialog',async()=>{
+  const user=await newUser('rev2+identity',{participant:true});
+  const browser=await chromium.launch();
+  try{
+    const context=await fullContext(browser),page=await context.newPage();
+    const current=await login(user);
+    await page.goto(portal+'/portal/');
+    await page.locator('#authView').waitFor({state:'visible'});
+    await page.evaluate(async s=>{const r=await client.auth.setSession(s);if(r.error)throw Error('Local session rejected')},{access_token:current.access_token,refresh_token:current.refresh_token});
+    await page.waitForFunction(id=>typeof a7rPortalOwner!=='undefined'&&a7rPortalOwner?.userId===id,user.id);
+    await page.evaluate(()=>{const d=document.querySelector('#taskDialog');d.querySelector('#taskDialogTitle').textContent='synthetic old dialog';d.querySelector('#taskDialogBody').textContent='synthetic old body';d.showModal()});
+    await page.evaluate(()=>{void client.auth.signOut({scope:'local'})});
+    await page.locator('#authView').waitFor({state:'visible',timeout:15000});
+    assert.equal(await page.locator('#taskDialog').isVisible(),false);
+    assert.doesNotMatch(await page.locator('#taskDialog').innerText(),/synthetic old/);
+    const link=await emailLink(user),fresh=await fullContext(browser),recovery=await fresh.newPage();
+    let writes=0;recovery.on('request',r=>{if(r.method()==='PUT'&&r.url()===api+'/auth/v1/user')writes++});
+    await recovery.goto(link);await ready(recovery,'confirm');
+    await recovery.locator('#recoveryExpectedEmail').fill('wrong@example.test');
+    await recovery.locator('#recoveryExpectedOrigin').evaluate((select,value)=>{select.add(new Option('Disposable fixture',value));select.value=value},portal);
+    await recovery.getByRole('button',{name:'Bekreft konto og miljø'}).click();
+    await ready(recovery,'blocked');assert.equal(writes,0);
+    assert.equal(await recovery.locator('#passwordRecoveryForm').isVisible(),false);
+    assert.equal((await login(user)).user.id,user.id);
+  }finally{await browser.close()}
 });
 
 await new Promise(resolve=>site.close(resolve));
