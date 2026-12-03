@@ -1,0 +1,77 @@
+name: A7 frontend browser and release artifacts
+on:
+  pull_request:
+    branches: [demo-uat]
+    paths:
+      - 'scripts/uat/a7-frontend/**'
+      - '.github/workflows/a7-frontend-candidate.yml'
+      - 'portal/app-auth-return.js'
+      - 'portal/app-ux.js'
+      - 'portal/via-submitted-readonly.js'
+      - 'portal/ux.css'
+      - 'portal/service-worker.js'
+      - 'netlify-build-router.mjs'
+permissions:
+  contents: read
+jobs:
+  browser-auth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: scripts/uat/a7-frontend
+    env:
+      A7_DISPOSABLE: '1'
+      A7_PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.56.1-noble
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: supabase/setup-cli@v2
+        with:
+          version: '2.75.0'
+      - name: Install pinned SDK and pull matching browser image
+        timeout-minutes: 10
+        run: |
+          npm install --no-save --no-package-lock @supabase/supabase-js@2.57.4 playwright@1.56.1
+          docker pull "$A7_PLAYWRIGHT_IMAGE"
+      - name: Start local Auth, PostgREST and SMTP
+        run: |
+          supabase start > /tmp/a7-frontend-start.log 2>&1 || {
+            grep -Ei 'Error|Failed|Fatal|migration|excluded|unhealthy' /tmp/a7-frontend-start.log | head -30 | sed -E 's/(eyJ[A-Za-z0-9._-]+|sb_(publishable|secret)_[A-Za-z0-9_-]+)/[redacted]/g' || true
+            exit 1
+          }
+      - name: Exercise portal recovery against the real SDK and local Auth
+        timeout-minutes: 10
+        run: |
+          # Only disposable local credentials; do not print or upload the status file.
+          umask 077
+          status_file="$(mktemp "$RUNNER_TEMP/a7-local-status.XXXXXX")"
+          trap 'rm -f "$status_file"' EXIT
+          supabase status -o json > "$status_file"
+          # Keep the Docker socket and runner credentials outside the browser container.
+          docker run --rm --init --network host --ipc host \
+            --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -e A7_DISPOSABLE=1 -e A7_LOCAL_STATUS_FILE=/tmp/a7-local-status.json \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/work,readonly" \
+            --mount "type=bind,source=$status_file,target=/tmp/a7-local-status.json,readonly" \
+            --workdir /work/scripts/uat/a7-frontend \
+            "$A7_PLAYWRIGHT_IMAGE" node --test browser.test.mjs
+      - name: Dispose of synthetic accounts and local mail
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP"/a7-local-status.*
+          supabase stop --no-backup
+  release-artifacts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify each real target and explicit retired routes
+        run: node --test scripts/uat/a7-frontend/artifacts.test.mjs

@@ -6,6 +6,13 @@
 .auth-link{border:0;background:transparent;color:var(--teal);padding:7px 2px;font-weight:750;text-decoration:underline;text-underline-offset:3px}
 .auth-inline-help{padding:10px 12px;border-radius:12px;background:#f4f0e8;color:var(--muted);font-size:12px;line-height:1.45}
 .recovery-dialog form{display:grid;gap:12px}.recovery-dialog .dialog-head p{color:var(--muted)}
+.recovery-dialog form[hidden],.recovery-dialog button[hidden]{display:none}
+.recovery-dialog{max-block-size:calc(100dvh - 2rem - env(safe-area-inset-top) - env(safe-area-inset-bottom));overscroll-behavior:contain}
+.recovery-dialog input{width:100%;min-width:0;box-sizing:border-box;font-size:16px}
+.recovery-dialog input,.recovery-dialog button,.auth-help-row button{min-height:44px}
+.recovery-dialog :focus-visible,.auth-help-row :focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+.recovery-dialog .dialog-actions{flex-wrap:wrap;row-gap:8px}
+.recovery-dialog .message{overflow-wrap:anywhere}
 .metric[data-ux-interactive="1"]{cursor:pointer;transition:transform .14s ease,border-color .14s ease,box-shadow .14s ease}
 .metric[data-ux-interactive="1"]:hover,.metric[data-ux-interactive="1"]:focus-visible{transform:translateY(-1px);border-color:#9bbab4;box-shadow:0 12px 28px rgba(18,63,61,.11);outline:none}
 .metric[data-ux-interactive="1"]:after{content:'Åpne →';display:block;margin-top:7px;color:var(--teal);font-size:10px;font-weight:800}
@@ -33,5 +40,6 @@
   .dialog-shell{padding:16px}.task-context-grid{grid-template-columns:1fr}.dialog-actions>*{min-height:44px}.crosslink-grid{display:grid;grid-template-columns:1fr}.crosslink-grid a,.crosslink-grid button{min-height:44px;border-radius:12px;text-align:center}
 }
 @media(max-width:470px){
+  .recovery-dialog .dialog-actions button{flex:1 1 100%}
   .workspace{padding-left:7px;padding-right:7px}.topbar{align-items:flex-start}.topbar .eyebrow{font-size:8px}.topbar h1{font-size:19px}.top-actions{max-width:55%}.security-pill{order:3}.metric-grid{grid-template-columns:1fr 1fr}.metric{padding:10px;min-height:104px}.metric strong{font-size:27px}.hero-panel h2{font-size:27px}.analysis-controls{grid-template-columns:1fr}.analysis-controls .toggle-label{grid-column:auto}.chart-frame{height:300px}.detail-grid{grid-template-columns:1fr}.auth-card{padding:20px 16px}.auth-help-row{display:grid;grid-template-columns:1fr 1fr}.auth-link{text-align:left}.sidebar .brand strong{font-size:13px}.sidebar nav{margin-right:-3px}.nav-item{min-height:46px}.mobile-attention-bar{margin-left:1px;margin-right:1px}
 }

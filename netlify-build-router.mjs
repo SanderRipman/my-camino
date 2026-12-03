@@ -1,6 +1,6 @@
 import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
-import { resolve } from 'node:path';
+import { basename, relative, resolve } from 'node:path';
 
 const root = process.cwd();
 const out = resolve(root, '_netlify_publish');
@@ -43,12 +43,37 @@ async function finalizePortalHtml() {
     const file = resolve(portalDir, entry.name);
     const html = await readFile(file, 'utf8');
     let next = html;
+    if (entry.name === 'index.html') {
+      // Keep the operative staff chart. Synthetic panels have source-only fixtures.
+      next = next.replace(/<nav\b[^>]*\bid="analysisHubTabs"[^>]*>[\s\S]*?<\/nav>/, '')
+        .replace(/<section\b[^>]*\bid="analysisHubSources"[^>]*>[\s\S]*?<\/section>/, '')
+        .replace(/<section\b[^>]*\bid="analysisHubReport"[^>]*>[\s\S]*?<\/section>/, '');
+    }
+    next = next.replace(/<a\b[^>]*href=["'][^"']*measurement-comparison-preview\.html(?:\?[^"']*)?["'][^>]*>[\s\S]*?<\/a>/gi, '');
+    if (/\b(?:src|href)=["'][^"']*measurement-comparison-preview\.html/i.test(next)) {
+      throw new Error(`Static comparison reference still linked from ${entry.name}`);
+    }
     if (!/rel=["'](?:shortcut\s+)?icon["']/i.test(next) && /<\/head>/i.test(next)) {
       next = next.replace(/<\/head>/i, `${PORTAL_FAVICON}\n</head>`);
     }
     next = next.replace(/((?:src|href)=["']\.\/[^"']+\.(?:js|css))\?v=[^"']+(["'])/g, `$1?v=${PORTAL_BUILD_VERSION}$2`);
     if (next !== html) await writeFile(file, next, 'utf8');
   }
+}
+
+async function finalizeRetiredPortalRoutes() {
+  const file = resolve(out, '_redirects');
+  const current = await readFile(file, 'utf8').catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return '';
+  });
+  const retired = [
+    '/portal/measurement-comparison-preview.html',
+    '/portal/participant-ux-a3',
+    '/portal/participant-ux-a3/*',
+  ].map(route => `${route} /portal/404.html 404`).join('\n');
+  await writeFile(file, `${retired}\n${current}`);
+  await writeFile(resolve(out, 'portal/404.html'), '<!doctype html><html lang="nb"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Siden finnes ikke · AidMe</title><main><h1>Siden finnes ikke</h1><p><a href="/portal/">Til AidMe-portalen</a></p></main></html>');
 }
 
 await rm(out, { recursive: true, force: true });
@@ -67,10 +92,17 @@ if (isPublicDev || isPublicProd) {
   console.log(`Netlify build router: PORTAL (${siteId || siteName || host})`);
   run(process.execPath, ['portal/build-app.mjs']);
   const excluded = new Set(['.git', '.netlify', 'node_modules', '_netlify_publish']);
+  const nonReleaseFolders = new Set(['scripts/uat/a6-readiness','scripts/uat/a7-frontend','portal/participant-ux-a3']);
   for (const entry of await readdir(root, { withFileTypes: true })) {
     if (excluded.has(entry.name)) continue;
-    await cp(resolve(root, entry.name), resolve(out, entry.name), { recursive: true });
+    await cp(resolve(root, entry.name), resolve(out, entry.name), {
+      recursive: true,
+      // The static comparison is source material. A portal build must never publish its contents.
+      filter: source => basename(source).toLowerCase() !== 'measurement-comparison-preview.html' &&
+        !nonReleaseFolders.has(relative(root, source).replaceAll('\\','/').toLowerCase()),
+    });
   }
   await finalizePortalHtml();
+  await finalizeRetiredPortalRoutes();
   console.log(`Netlify build router: mirrored existing root publish output -> _netlify_publish with AidMe portal favicon + build-scoped local asset version ${PORTAL_BUILD_VERSION}`);
 }

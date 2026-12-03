@@ -15,8 +15,13 @@ let finished=false;
 let expired=false;
 const returnTask=params.get('returnTask')||'';
 const returnView=params.get('returnView')==='overview'?'overview':'tasks';
-const backHref=uuid.test(returnTask)?'./?'+new URLSearchParams({returnTask,returnView}):'./#tasks';
-for(const id of ['viaBackTop','viaBackBottom'])document.getElementById(id).href=backHref;
+const fromCard=!returnTask&&params.get('returnView')==='participants'&&uuid.test(participantId);
+const returnLabel=fromCard?'Tilbake til deltakerkortet':'Tilbake til oppgaven';
+const backHref=uuid.test(returnTask)?'./?'+new URLSearchParams({returnTask,returnView})
+  :fromCard?'./?'+new URLSearchParams({returnParticipant:participantId}):'./#tasks';
+for(const id of ['viaBackTop','viaBackBottom']){
+  const link=document.getElementById(id);link.href=backHref;link.textContent=returnLabel;
+}
 
 function setStatus(message,state='error'){
   if(expired&&state==='ready')return;
@@ -26,6 +31,7 @@ function setStatus(message,state='error'){
 function deny(reason,securityRequired=false){
   if(expired)return;
   review.hidden=true;
+  review.replaceChildren();
   setStatus(reason,'error');
   if(securityRequired){
     const link=document.createElement('a');
@@ -52,12 +58,16 @@ function withTimeout(promise,ms=6500){
   ]).finally(()=>clearTimeout(timer));
 }
 async function query(read){
+  if(expired)throw new Error('TIMEOUT');
   let response=await withTimeout(read());
   for(const delay of [450,800]){
     if(response?.status!==401||response?.error?.code!=='PGRST303')break;
     await withTimeout(new Promise(resolve=>setTimeout(resolve,delay)),2000);
+    if(expired)throw new Error('TIMEOUT');
     response=await withTimeout(read());
   }
+  if(expired)throw new Error('TIMEOUT');
+  if(response?.status===403)throw new Error('FORBIDDEN');
   if(response?.error)throw new Error('UNAVAILABLE');
   return response?.data;
 }
@@ -123,25 +133,40 @@ async function start(){
     deny('Innloggingsbiblioteket ble ikke lastet. Gå tilbake til oppgaven og prøv igjen.');
     return;
   }
-  const db=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
+  const authClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
   try{
-    const session=await withTimeout(db.auth.getSession(),6500);
-    if(!session?.data?.session?.user?.id){
+    const opened=await withTimeout(authClient.auth.getSession());
+    const session=opened?.data?.session,token=session?.access_token;
+    if(opened?.error||!session?.user?.id||!token){
       deny('Innloggingen er ikke lenger aktiv. Logg inn på portalen igjen, og åpne oppgaven på nytt.');
       return;
     }
-    const aal=await withTimeout(db.auth.mfa.getAuthenticatorAssuranceLevel(),6500);
-    if(aal?.data?.currentLevel!=='aal2'){
+    let changed=false;
+    authClient.auth.onAuthStateChange((event,current)=>{
+      if(event==='SIGNED_OUT'||(current&&current.access_token!==token)){
+        changed=true;
+        deny('Innloggingen er endret. Åpne det innsendte veikartet på nytt fra riktig konto.');
+      }
+    });
+    const verified=await withTimeout(authClient.auth.getUser(token));
+    if(verified?.error||verified?.data?.user?.id!==session.user.id||changed){
+      deny('Innloggingen kunne ikke bekreftes for denne visningen.');return;
+    }
+    const aal=await withTimeout(authClient.auth.mfa.getAuthenticatorAssuranceLevel(token));
+    if(aal?.error||aal?.data?.currentLevel!=='aal2'){
       deny('Sensitive VÍA-veikart krever bekreftet AAL2 for denne innloggingen.',true);
       return;
     }
+    const db=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY,{
+      accessToken:async()=>token
+    });
     const person=await query(()=>db.from('participants')
       .select('id,organization_id,code_name,active')
       .eq('id',participantId).eq('active',true).maybeSingle());
     if(!person){deny('Deltakeren kan ikke åpnes med denne kontoens rettigheter.');return;}
     const grants=await query(()=>db.from('role_grants')
       .select('organization_id,role_code,participant_id,pilot_id,valid_from,valid_until,revoked_at')
-      .eq('user_id',session.data.session.user.id));
+      .eq('user_id',session.user.id));
     // Pilot-only staff grants need an actual, RLS-visible active membership.
     const candidates=(grants||[]).filter(g=>g.pilot_id&&g.organization_id===person.organization_id);
     let pilotIds=[];
@@ -167,14 +192,20 @@ async function start(){
       .eq('participant_id',person.id).in('form_version_id',versionIds)
       .eq('status','SUBMITTED').order('submitted_at',{ascending:false})
       .limit(1).maybeSingle());
-    if(!submission){
+    if(!submission||submission.status!=='SUBMITTED'||submission.participant_id!==person.id){
       deny('Ingen fullført VÍA-registrering er lesbar med denne kontoens tilgang. Skjemaet åpnes ikke for redigering.');return;
     }
     const version=versions.find(v=>v.id===submission.form_version_id);
     if(!version){deny('Den innsendte skjemaversjonen kunne ikke verifiseres.');return;}
+    const latest=await withTimeout(authClient.auth.getSession());
+    if(changed||latest?.error||latest?.data?.session?.access_token!==token){
+      deny('Innloggingen er endret. Åpne det innsendte veikartet på nytt fra riktig konto.');return;
+    }
     render(person,definition,version,submission);
-  }catch{
-    deny('Tilgangen eller registreringen svarte ikke som forventet. Ingen data er endret. Gå tilbake til oppgaven og prøv igjen.');
+  }catch(error){
+    if(error?.message==='FORBIDDEN'){deny('Innsendt veikart er ikke tilgjengelig med denne kontoens tilgang. Ingen data er endret.');return}
+    if(error?.message==='TIMEOUT'){deny('Åpningen tok for lang tid. Ingen data er endret. Velg «'+returnLabel+'» og prøv igjen.');return}
+    deny('Tilgangen eller registreringen svarte ikke som forventet. Ingen data er endret. Velg «'+returnLabel+'» og prøv igjen.');
   }
 }
 setTimeout(()=>{
@@ -183,7 +214,7 @@ setTimeout(()=>{
     review.hidden=true;
     main.setAttribute('aria-busy','false');
     status.dataset.state='error';
-    status.textContent='Åpningen tok for lang tid. Ingen data er endret. Velg Tilbake til oppgaven.';
+    status.textContent='Åpningen tok for lang tid. Ingen data er endret. Velg «'+returnLabel+'».';
   }
 },15000);
 start();
